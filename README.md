@@ -66,6 +66,12 @@ Preis je kg für **Tier**, je kg für **Kalb, Schmaltier, Spießer (J-Hirsch), T
 
 Ranger (eigenes Gebiet) oder Admin in der Liste bzw. Detailseite: **Gesperrt** (unbefristet), **Gesperrt für … Tage** oder **Sperre aufheben**. Gesperrt wird in ganzen Kalendertagen: der heutige Tag zählt als erster Sperrtag, z.B. am 02.12. für 10 Tage gesperrt → wieder ab 12.12. (0:00 Uhr). Der Entnahmespezialist sieht einen roten Hinweis („Gesperrt“ bzw. „Gesperrt noch für X Tage – wieder ab TT.MM.“, täglich heruntergezählt) und kann bis dahin keine Entnahme starten. Anmelden und seine Daten ansehen kann er weiterhin.
 
+## Pflichtfelder beim Abschuss
+Ein Abschuss lässt sich erst speichern, wenn alles ausgefüllt ist: Stück, Datum/Uhrzeit, Zone, Schütze, Ort, Schüsse, **Distanz**, **alle Körpermaße** des Stücks und die **Begleitung** (zählen oder „Ohne Begleitung“ ankreuzen). Der GPS-Standort bleibt freiwillig. Geprüft wird in der Oberfläche und auf dem Server.
+
+## Zurück-Taste
+Der Verlauf ist flach wie in einer App: Menü-Reiter ersetzen sich gegenseitig, Unterseiten (Abschuss eintragen/bearbeiten, Detailseite eines Spezialisten) liegen eine Stufe darüber. „Zurück“ führt von einer Unterseite zur Liste und von einem Reiter direkt aus der App.
+
 ## Handyansicht
 Auf schmalen Bildschirmen (bis 760 px) werden Tabellen durch aufklappbare Einträge ersetzt:
 - **Abschüsse** (alle Rollen): oben Stück, Datum, Zone, Schütze und Preis; aufgeklappt alle Daten zur Wildart (Körpermaße, Begleitung, Schüsse, Distanz, Ort mit Karte). Fehlabschüsse haben einen roten Rand.

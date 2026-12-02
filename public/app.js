@@ -82,14 +82,42 @@ function form(attrs, onsubmit, ...kids) {
     btns.forEach((b) => (b.disabled = true));
     box.textContent = '';
     try { await onsubmit(new FormData(f), box, f); }
-    catch (err) { showMsg(box, err.message); }
+    catch (err) { showMsg(box, err.message); box.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
     finally { btns.forEach((b) => (b.disabled = false)); }
   });
   return f;
 }
 const val = (fd, k) => (fd.get(k) || '').toString();
 
-function go(route) { if (location.hash !== '#/' + route) location.hash = '#/' + route; else render(); }
+/* Navigation: flacher Verlauf wie in einer App.
+   Hauptseiten (Menü-Reiter) ersetzen den Eintrag im Verlauf, Unterseiten (Abschuss, Spezialist) liegen genau eine Stufe darüber.
+   „Zurück“ führt also von einer Unterseite zur Liste und von einer Hauptseite direkt aus der App. */
+const isSubRoute = (r) => /^(abschuss|spezialist)\//.test(r);
+let pendingRoute = null;
+function go(route) {
+  const url = '#/' + route;
+  const depth = history.state?.d || 0;
+  if (isSubRoute(route)) {
+    if (depth === 1) history.replaceState({ d: 1 }, '', url); else history.pushState({ d: 1 }, '', url);
+    return render();
+  }
+  if (depth === 1) { pendingRoute = url; history.back(); return; } // Unterseite verlassen: Eintrag zurücknehmen statt neuen anlegen
+  history.replaceState({ d: 0 }, '', url);
+  render();
+}
+window.addEventListener('popstate', () => {
+  if (pendingRoute) { history.replaceState({ d: 0 }, '', pendingRoute); pendingRoute = null; }
+  else if (!history.state) history.replaceState({ d: isSubRoute(currentRoute()) ? 1 : 0 }, '', location.href);
+  render();
+});
+// Klicks auf interne Links (#/…) über go() leiten
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="#/"]');
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target) return;
+  e.preventDefault();
+  go(a.getAttribute('href').slice(2));
+});
+if (!history.state) history.replaceState({ d: 0 }, '', location.href);
 const currentRoute = () => location.hash.replace(/^#\/?/, '') || '';
 
 /* ---------- Grundgerüst ---------- */
@@ -151,7 +179,7 @@ async function render() {
     return;
   }
   const r = allowed.includes(route) ? route : allowed[0];
-  if (r !== route) { history.replaceState(null, '', '#/' + r); }
+  if (r !== route) { history.replaceState({ d: 0 }, '', '#/' + r); }
   const views = { gebiete: viewStructure, ranger: viewRangers, spezialisten: viewSpecialists, gebiet: viewMyArea, konto: viewAccount, entnahme: viewOuting, entnahmen: viewOutings, abschuesse: viewKills, einstellungen: viewSettings };
   const placeholder = h('p', { class: 'loading' }, 'Lade …');
   mount(appLayout(r, placeholder));
@@ -160,7 +188,6 @@ async function render() {
 }
 function mount(node) { $app.replaceChildren(node); }
 
-window.addEventListener('hashchange', render);
 
 /* ---------- Anmeldung / Registrierung / Einrichtung ---------- */
 
@@ -1419,11 +1446,12 @@ async function viewKillForm(killId, fromShotId = null) {
     animal_class: existing.animal_class, at: toLocalInput(existing.shot_at), zone_id: String(existing.zone_id),
     shooter_id: String(existing.shooter_id), location: existing.location, lat: existing.lat, lng: existing.lng,
     shots: existing.shots, distance_m: existing.distance_m ?? '', companions: { ...existing.companions },
-    biometrics: { ...existing.biometrics }, showCompanions: Object.keys(existing.companions).length > 0, wrong_kill: existing.wrong_kill,
+    biometrics: { ...existing.biometrics }, showCompanions: Object.keys(existing.companions).length > 0,
+    noCompanions: !Object.keys(existing.companions).length, wrong_kill: existing.wrong_kill,
     shot_report_id: existing.shot_report_id || null,
   } : {
     animal_class: '', at: toLocalInput(new Date().toISOString()), zone_id: '', shooter_id: '', location: '',
-    lat: null, lng: null, shots: 1, distance_m: '', companions: {}, biometrics: {}, showCompanions: false, wrong_kill: false,
+    lat: null, lng: null, shots: 1, distance_m: '', companions: {}, biometrics: {}, showCompanions: false, noCompanions: false, wrong_kill: false,
     shot_report_id: null,
   };
   let dayShots = [];
@@ -1504,10 +1532,14 @@ async function viewKillForm(killId, fromShotId = null) {
     queueMicrotask(updatePrice);
     wrap.replaceChildren(form({ class: 'killform' }, async () => {
       if (!f.animal_class) throw new Error('Bitte angeben, was erlegt wurde');
+      const missing = bioDefs.filter(([k, , unit]) => unit !== 'bool' && String(f.biometrics[k] ?? '').trim() === '').map(([, label]) => label);
+      if (missing.length) throw new Error(`Bitte noch eintragen: ${missing.join(', ')}`);
+      const hasComp = Object.values(f.companions).some((n) => n > 0);
+      if (!hasComp && !f.noCompanions) throw new Error('Bitte die Begleitung des Stücks erfassen oder „Ohne Begleitung“ ankreuzen');
       const body = {
         animal_class: f.animal_class, shot_at: new Date(f.at).toISOString(), zone_id: Number(f.zone_id), shooter_id: Number(f.shooter_id),
         location: f.location, lat: f.lat, lng: f.lng, shots: f.shots, distance_m: f.distance_m === '' ? '' : Number(f.distance_m),
-        companions: f.companions, biometrics: f.biometrics, wrong_kill: f.wrong_kill, shot_report_id: f.shot_report_id,
+        companions: hasComp ? f.companions : {}, no_companions: !hasComp, biometrics: f.biometrics, wrong_kill: f.wrong_kill, shot_report_id: f.shot_report_id,
       };
       if (existing) await api(`/kills/${killId}`, { method: 'PUT', body });
       else await api('/kills', { method: 'POST', body });
@@ -1550,17 +1582,20 @@ async function viewKillForm(killId, fromShotId = null) {
       section('Schuss',
         h('div', { class: 'row' },
           h('div', { class: 'f' }, 'Abgegebene Schüsse', h('div', {}, counter(f.shots, (v) => { f.shots = v; draw(); }, 1))),
-          field('Distanz des Schusses (m)', h('input', { type: 'number', min: 1, max: 1000, inputmode: 'numeric', value: f.distance_m, oninput: (e) => { f.distance_m = e.target.value; } })))),
+          field('Distanz des Schusses (m)', h('input', { type: 'number', required: true, min: 1, max: 1000, inputmode: 'numeric', value: f.distance_m, oninput: (e) => { f.distance_m = e.target.value; } })))),
       section('Begleitung des Stücks',
         f.showCompanions
           ? h('div', { class: 'compgrid' }, cfg.companions.map(([k, label]) => h('div', { class: 'compcell' },
             h('span', {}, label), counter(f.companions[k] || 0, (v) => { f.companions[k] = v; if (!v) delete f.companions[k]; draw(); }))))
-          : h('button', { type: 'button', class: 'ghost', onclick: () => { f.showCompanions = true; draw(); } }, '+ Begleitung erfassen'),
-        f.showCompanions ? h('small', { class: 'hint' }, `Gesamt: ${companionsText(f.companions)}`) : null),
+          : h('div', { class: 'actions' },
+            h('button', { type: 'button', class: 'ghost', disabled: f.noCompanions, onclick: () => { f.showCompanions = true; f.noCompanions = false; draw(); } }, '+ Begleitung erfassen'),
+            h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.noCompanions, onchange: (e) => { f.noCompanions = e.target.checked; draw(); } }), 'Ohne Begleitung')),
+        f.showCompanions ? h('small', { class: 'hint' }, Object.values(f.companions).some((n) => n > 0) ? `Gesamt: ${companionsText(f.companions)}` : 'Bitte mindestens ein begleitendes Stück zählen – oder Begleitung entfernen: ',
+          Object.values(f.companions).some((n) => n > 0) ? null : h('a', { href: '#', onclick: (e) => { e.preventDefault(); f.showCompanions = false; f.companions = {}; draw(); } }, 'keine Begleitung')) : null),
       section('Körpermaße' + (f.animal_class ? ` – ${classLabel(f.animal_class)}` : ''),
         f.animal_class ? h('div', { class: 'biogrid' }, bioDefs.map(([k, label, unit]) => unit === 'bool'
           ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!f.biometrics[k], onchange: (e) => { f.biometrics[k] = e.target.checked; } }), label)
-          : field(`${label}${unit ? ' (' + unit + ')' : ''}`, h('input', { type: 'text', inputmode: 'decimal', value: f.biometrics[k] ?? '',
+          : field(`${label}${unit ? ' (' + unit + ')' : ''}`, h('input', { type: 'text', required: true, inputmode: 'decimal', value: f.biometrics[k] ?? '',
             oninput: (e) => { f.biometrics[k] = e.target.value; if (k === 'gewicht') updatePrice(); } }))))
           : h('p', { class: 'empty' }, 'Bitte oben zuerst das Stück auswählen.')),
       section('Fehlabschuss und Preis',

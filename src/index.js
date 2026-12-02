@@ -829,22 +829,22 @@ async function readKill(env, user, body) {
     fail(400, 'Der Schütze gehört nicht zur Gemeinde dieser Zone und war laut Protokoll nicht dort unterwegs');
   const shots = Number(body.shots);
   if (!Number.isInteger(shots) || shots < 1 || shots > 30) fail(400, 'Anzahl der Schüsse ist ungültig');
-  let distance = null;
-  if (body.distance_m !== '' && body.distance_m != null) {
-    distance = Number(body.distance_m);
-    if (!Number.isInteger(distance) || distance < 1 || distance > 1000) fail(400, 'Distanz ist ungültig (1–1000 m)');
-  }
+  if (body.distance_m === '' || body.distance_m == null) fail(400, 'Bitte die Distanz des Schusses eintragen');
+  const distance = Number(body.distance_m);
+  if (!Number.isInteger(distance) || distance < 1 || distance > 1000) fail(400, 'Distanz ist ungültig (1–1000 m)');
   const companions = {};
   for (const k of COMPANION_KEYS) {
     const n = Number(body.companions?.[k] || 0);
     if (!Number.isInteger(n) || n < 0 || n > 200) fail(400, 'Begleitung ist ungültig');
     if (n) companions[k] = n;
   }
+  if (!Object.keys(companions).length && body.no_companions !== true)
+    fail(400, 'Bitte die Begleitung des Stücks erfassen oder „Ohne Begleitung“ ankreuzen');
   const biometrics = {};
   for (const [key, label, unit, max] of (await getBiometrics(env))[animal_class]) {
     const v = body.biometrics?.[key];
-    if (v === '' || v == null) continue;
     if (unit === 'bool') { biometrics[key] = !!v; continue; }
+    if (v === '' || v == null) fail(400, `Bitte „${label}“ eintragen`);
     const n = Number(String(v).replace(',', '.'));
     if (!isFinite(n) || n < 0 || n > max) fail(400, `${label} ist ungültig`);
     biometrics[key] = n;
