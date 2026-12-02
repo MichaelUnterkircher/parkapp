@@ -1127,7 +1127,7 @@ function killExportGroups() {
       { key: 'protokoll', label: 'Entnahme-Eintrag vorhanden', get: (k) => yesNo(k.in_outing) },
     ] },
     { label: 'Ort und Schuss', cols: [
-      { key: 'ort', label: 'Ort', get: (k) => k.location },
+      { key: 'ort', label: 'Ort', get: (k) => killPlace(k) },
       { key: 'lat', label: 'Breitengrad', type: 'num', get: (k) => k.lat },
       { key: 'lng', label: 'Längengrad', type: 'num', get: (k) => k.lng },
       { key: 'schuesse', label: 'Abgegebene Schüsse', type: 'num', get: (k) => k.shots },
@@ -1300,14 +1300,13 @@ function killCards(kills, { showShooter = true, editable = false, showPrice = tr
     return fold(`kill-${k.id}`, [
       h('div', { class: 'f-line' }, h('b', {}, classLabel(k.animal_class)),
         k.wrong_kill ? h('span', { class: 'badge wrong' }, 'Fehlabschuss') : null,
-        k.shot_report_id ? h('span', { class: 'badge pending', title: 'aus Schussmeldung' }, '🎯') : null,
         h('span', { class: 'spacer' }), showPrice && k.price_gross != null ? h('b', { class: 'f-price' }, euro(k.price_gross)) : null),
       h('small', { class: 'f-sub' }, `${fmtDateTime(k.shot_at)} · ${k.zone_name} (${k.community_name})${showShooter ? ' · ' + k.shooter_first + ' ' + k.shooter_last : ''}`),
     ], [
       factList([
         showShooter && ['Schütze', [h('a', { href: `#/spezialist/${k.shooter_id}`, class: 'namelink' }, `${k.shooter_first} ${k.shooter_last}`),
           k.in_outing ? null : h('small', { class: 'warn' }, ' ohne Entnahme-Eintrag')]],
-        ['Ort', [k.location, k.lat != null ? [' ', h('a', { href: `https://www.google.com/maps?q=${k.lat},${k.lng}`, target: '_blank', rel: 'noopener' }, '📍 Karte')] : null]],
+        ['Ort', [killPlace(k), k.loc_from_shot && k.location ? h('small', {}, ' (Standort vom Schützen)') : null, k.lat != null ? [' ', h('a', { href: `https://www.google.com/maps?q=${k.lat},${k.lng}`, target: '_blank', rel: 'noopener' }, '📍 Karte')] : null]],
         ['Entnahmekreis', k.circle_name],
         ['Schüsse', String(k.shots)], ['Distanz', k.distance_m ? `${k.distance_m} m` : null],
         ['Begleitung', companionsText(k.companions)],
@@ -1319,6 +1318,7 @@ function killCards(kills, { showShooter = true, editable = false, showPrice = tr
   }));
 }
 
+const killPlace = (k) => k.location || (k.loc_from_shot ? 'Standort des Schützen' : '–');
 function killTable(kills, { showShooter = true, editable = false, sort = null } = {}) {
   if (!kills.length) return h('p', { class: 'empty' }, 'Keine Abschüsse.');
   if (isMobile()) return killCards(kills, { showShooter, editable });
@@ -1334,12 +1334,11 @@ function killTable(kills, { showShooter = true, editable = false, sort = null } 
       .filter((t) => t !== false).map(th))),
     h('tbody', {}, kills.map((k) => h('tr', { class: k.wrong_kill ? 'wrongrow' : null },
       h('td', {}, new Date(k.shot_at).toLocaleDateString('de-DE', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric' }), h('small', {}, fmtTime(k.shot_at) + ' Uhr')),
-      h('td', {}, h('b', {}, classLabel(k.animal_class)), k.wrong_kill ? h('span', { class: 'badge wrong' }, 'Fehlabschuss') : null,
-        k.shot_report_id ? h('small', { class: 'hint ok', title: 'Mit einer Schussmeldung verknüpft' }, '🎯 aus Schussmeldung') : null),
+      h('td', {}, h('b', {}, classLabel(k.animal_class)), k.wrong_kill ? h('span', { class: 'badge wrong' }, 'Fehlabschuss') : null,),
       h('td', {}, k.zone_name, h('small', {}, `${k.community_name} · ${k.circle_name}`)),
       showShooter ? h('td', {}, h('a', { href: `#/spezialist/${k.shooter_id}`, class: 'namelink' }, `${k.shooter_first} ${k.shooter_last}`),
         k.in_outing ? null : h('small', { class: 'warn' }, 'ohne Entnahme-Eintrag')) : null,
-      h('td', {}, k.location, k.lat != null ? h('small', {}, h('a', { href: `https://www.openstreetmap.org/?mlat=${k.lat}&mlon=${k.lng}#map=16/${k.lat}/${k.lng}`, target: '_blank', rel: 'noopener' }, 'Karte')) : null),
+      h('td', {}, killPlace(k), k.lat != null ? h('small', {}, k.loc_from_shot ? 'vom Schützen · ' : null, h('a', { href: `https://www.openstreetmap.org/?mlat=${k.lat}&mlon=${k.lng}#map=16/${k.lat}/${k.lng}`, target: '_blank', rel: 'noopener' }, 'Karte')) : null),
       h('td', {}, `${k.shots} ${k.shots === 1 ? 'Schuss' : 'Schüsse'}`, h('small', {}, k.distance_m ? `${k.distance_m} m` : '–')),
       h('td', {}, companionsText(k.companions)),
       h('td', { class: 'bio' }, biometricsText(k.animal_class, k.biometrics)),
@@ -1448,18 +1447,18 @@ async function viewKillForm(killId, fromShotId = null) {
     shots: existing.shots, distance_m: existing.distance_m ?? '', companions: { ...existing.companions },
     biometrics: { ...existing.biometrics }, showCompanions: Object.keys(existing.companions).length > 0,
     noCompanions: !Object.keys(existing.companions).length, wrong_kill: existing.wrong_kill,
-    shot_report_id: existing.shot_report_id || null,
+    shot_report_id: existing.shot_report_id || null, useShotLoc: existing.loc_from_shot,
   } : {
     animal_class: '', at: toLocalInput(new Date().toISOString()), zone_id: '', shooter_id: '', location: '',
     lat: null, lng: null, shots: 1, distance_m: '', companions: {}, biometrics: {}, showCompanions: false, noCompanions: false, wrong_kill: false,
-    shot_report_id: null,
+    shot_report_id: null, useShotLoc: false,
   };
   let dayShots = [];
   const applyShot = (x) => {
     f.shot_report_id = x.id; f.at = toLocalInput(x.created_at);
     if (x.zone_id) f.zone_id = String(x.zone_id);
     f.shooter_id = String(x.user_id);
-    if (x.lat != null) { f.lat = x.lat; f.lng = x.lng; }
+    f.useShotLoc = x.lat != null; // Standort des Schützen vorschlagen
   };
   async function loadDayShots() {
     const d = (f.at || '').slice(0, 10);
@@ -1504,6 +1503,33 @@ async function viewKillForm(killId, fromShotId = null) {
     draw();
   }
 
+  const linkedShot = () => (f.shot_report_id ? dayShots.find((x) => x.id === f.shot_report_id) : null);
+  // Ort: Standort aus der Schussmeldung übernehmen (Notiz freiwillig) oder ablehnen und selbst eintragen
+  function placeField() {
+    const sh = linkedShot();
+    const gpsBtn = h('span', { class: 'gps' },
+      h('button', { type: 'button', class: 'small ghost', onclick: () => {
+        if (!navigator.geolocation) return alert('Standort ist auf diesem Gerät nicht verfügbar');
+        navigator.geolocation.getCurrentPosition((p) => { f.lat = +p.coords.latitude.toFixed(6); f.lng = +p.coords.longitude.toFixed(6); draw(); },
+          () => alert('Standort konnte nicht ermittelt werden'), { enableHighAccuracy: true, timeout: 15000 });
+      } }, '📍 Meinen Standort übernehmen'),
+      f.lat != null ? h('small', {}, `${f.lat}, ${f.lng} `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); f.lat = f.lng = null; draw(); } }, 'entfernen')) : null);
+    const manual = (label) => h('label', { class: 'f' }, label,
+      h('input', { required: true, maxlength: 200, value: f.location, placeholder: 'z.B. Flurname, Weg, Hütte', oninput: (e) => { f.location = e.target.value; } }), gpsBtn);
+    if (!sh || sh.lat == null) return manual('Ort');
+    const map = h('a', { href: `https://www.google.com/maps?q=${sh.lat},${sh.lng}`, target: '_blank', rel: 'noopener' }, 'Karte');
+    return h('div', { class: 'f' }, 'Standort des Schützen (aus der Schussmeldung)',
+      h('div', { class: 'shotloc' + (f.useShotLoc ? ' on' : ' off') },
+        h('div', {}, h('b', {}, `${sh.lat.toFixed(5)}, ${sh.lng.toFixed(5)}`), sh.accuracy ? ` ±${Math.round(sh.accuracy)} m` : '', ' · ', map),
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'small ' + (f.useShotLoc ? '' : 'ghost'), onclick: () => { f.useShotLoc = true; draw(); } }, 'Übernehmen'),
+          h('button', { type: 'button', class: 'small ' + (f.useShotLoc ? 'ghost' : 'danger'), onclick: () => { f.useShotLoc = false; f.lat = f.lng = null; draw(); } }, 'Ablehnen'))),
+      f.useShotLoc
+        ? h('label', { class: 'f' }, 'Notiz zum Standort (freiwillig)',
+          h('input', { maxlength: 200, value: f.location, placeholder: 'z.B. Flurname, Anschuss am Weg …', oninput: (e) => { f.location = e.target.value; } }))
+        : manual('Ort – bitte selbst eintragen'));
+  }
+
   function section(title, ...kids) { return h('div', { class: 'formsec' }, h('h3', {}, title), ...kids); }
 
   function draw() {
@@ -1536,9 +1562,10 @@ async function viewKillForm(killId, fromShotId = null) {
       if (missing.length) throw new Error(`Bitte noch eintragen: ${missing.join(', ')}`);
       const hasComp = Object.values(f.companions).some((n) => n > 0);
       if (!hasComp && !f.noCompanions) throw new Error('Bitte die Begleitung des Stücks erfassen oder „Ohne Begleitung“ ankreuzen');
+      const useShot = !!(linkedShot()?.lat != null && f.useShotLoc);
       const body = {
         animal_class: f.animal_class, shot_at: new Date(f.at).toISOString(), zone_id: Number(f.zone_id), shooter_id: Number(f.shooter_id),
-        location: f.location, lat: f.lat, lng: f.lng, shots: f.shots, distance_m: f.distance_m === '' ? '' : Number(f.distance_m),
+        location: f.location, lat: useShot ? null : f.lat, lng: useShot ? null : f.lng, use_shot_location: useShot, shots: f.shots, distance_m: f.distance_m === '' ? '' : Number(f.distance_m),
         companions: hasComp ? f.companions : {}, no_companions: !hasComp, biometrics: f.biometrics, wrong_kill: f.wrong_kill, shot_report_id: f.shot_report_id,
       };
       if (existing) await api(`/kills/${killId}`, { method: 'PUT', body });
@@ -1570,15 +1597,7 @@ async function viewKillForm(killId, fromShotId = null) {
           field('Zone', zoneSel)),
         h('div', { class: 'row' },
           h('label', { class: 'f' }, 'Schütze', shooterSel, shooterHint),
-          h('label', { class: 'f' }, 'Ort',
-            h('input', { required: true, maxlength: 200, value: f.location, placeholder: 'z.B. Flurname, Weg, Hütte', oninput: (e) => { f.location = e.target.value; } }),
-            h('span', { class: 'gps' },
-              h('button', { type: 'button', class: 'small ghost', onclick: () => {
-                if (!navigator.geolocation) return alert('Standort ist auf diesem Gerät nicht verfügbar');
-                navigator.geolocation.getCurrentPosition((p) => { f.lat = +p.coords.latitude.toFixed(6); f.lng = +p.coords.longitude.toFixed(6); draw(); },
-                  () => alert('Standort konnte nicht ermittelt werden'), { enableHighAccuracy: true, timeout: 15000 });
-              } }, '📍 Standort übernehmen'),
-              f.lat != null ? h('small', {}, `${f.lat}, ${f.lng} `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); f.lat = f.lng = null; draw(); } }, 'entfernen')) : null)))),
+          placeField())),
       section('Schuss',
         h('div', { class: 'row' },
           h('div', { class: 'f' }, 'Abgegebene Schüsse', h('div', {}, counter(f.shots, (v) => { f.shots = v; draw(); }, 1))),

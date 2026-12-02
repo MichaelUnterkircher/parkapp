@@ -37,7 +37,7 @@ Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/T
 
 - **Entnahmespezialist:** während einer laufenden Entnahme Knopf **🎯 Schuss melden** → Hinweisfenster („Diese Meldung ersetzt nicht den Anruf beim Ranger …“) → **OK** → Name, Zone, Uhrzeit und GPS-Standort gehen als Push-Nachricht an alle aktiven Ranger des Gebiets. Danach werden die Telefonnummern der Ranger zum direkten Anrufen angezeigt. Höchstens eine Meldung pro Minute.
 - **Ranger/Admin:** unter **Mein Konto** **Push auf diesem Gerät aktivieren** (je Handy/PC einmal; iPhone nur in der installierten App) und **Test senden**. Ein Tipp auf die Nachricht öffnet den Standort in Google Maps. Auf „Entnahmen“ die Liste **Schussmeldungen** des gewählten Tages mit Karte, Anruf-Knopf und **+ Abschuss eintragen**.
-- **Verknüpfung mit Abschuss:** Im Abschuss-Formular erscheinen die Schussmeldungen des gewählten Tages; ein Tipp übernimmt Uhrzeit, Zone, Schütze und GPS-Standort. Jede Schussmeldung kann nur mit einem Abschuss verknüpft werden; verknüpfte Abschüsse sind mit „🎯 aus Schussmeldung“ gekennzeichnet.
+- **Verknüpfung mit Abschuss:** Im Abschuss-Formular erscheinen die Schussmeldungen des gewählten Tages; ein Tipp übernimmt Uhrzeit, Zone, Schütze und GPS-Standort. Jede Schussmeldung kann nur mit einem Abschuss verknüpft werden; in der Abschussliste steht beim Ort „vom Schützen“, wenn der Standort aus der Schussmeldung übernommen wurde.
 - Technik: Web-Push (VAPID, aes128gcm) direkt im Worker (`src/push.js`), Schlüssel werden beim ersten Aufruf erzeugt und in `settings` gespeichert; Service Worker `public/sw.js`.
 
 ## Abschüsse (Rotwild)
@@ -67,7 +67,13 @@ Preis je kg für **Tier**, je kg für **Kalb, Schmaltier, Spießer (J-Hirsch), T
 Ranger (eigenes Gebiet) oder Admin in der Liste bzw. Detailseite: **Gesperrt** (unbefristet), **Gesperrt für … Tage** oder **Sperre aufheben**. Gesperrt wird in ganzen Kalendertagen: der heutige Tag zählt als erster Sperrtag, z.B. am 02.12. für 10 Tage gesperrt → wieder ab 12.12. (0:00 Uhr). Der Entnahmespezialist sieht einen roten Hinweis („Gesperrt“ bzw. „Gesperrt noch für X Tage – wieder ab TT.MM.“, täglich heruntergezählt) und kann bis dahin keine Entnahme starten. Anmelden und seine Daten ansehen kann er weiterhin.
 
 ## Pflichtfelder beim Abschuss
-Ein Abschuss lässt sich erst speichern, wenn alles ausgefüllt ist: Stück, Datum/Uhrzeit, Zone, Schütze, Ort, Schüsse, **Distanz**, **alle Körpermaße** des Stücks und die **Begleitung** (zählen oder „Ohne Begleitung“ ankreuzen). Der GPS-Standort bleibt freiwillig. Geprüft wird in der Oberfläche und auf dem Server.
+Ein Abschuss lässt sich erst speichern, wenn alles ausgefüllt ist: Stück, Datum/Uhrzeit, Zone, Schütze, Ort, Schüsse, **Distanz**, **alle Körpermaße** des Stücks und die **Begleitung** (zählen oder „Ohne Begleitung“ ankreuzen). Geprüft wird in der Oberfläche und auf dem Server.
+
+**Standort:** Ist der Abschuss mit einer Schussmeldung verknüpft, die einen GPS-Standort hat, wird der **Standort des Schützen** vorgeschlagen. Der Ranger kann ihn
+- **übernehmen** – die Koordinaten des Schützen werden gespeichert (vom Server direkt aus der Schussmeldung), dazu eine **freiwillige Notiz**, oder
+- **ablehnen** – dann muss er den Ort selbst eintragen (optional mit seinem eigenen GPS-Standort).
+
+Ohne Schussmeldung (oder ohne GPS darin) ist der Ort ein Pflichtfeld.
 
 ## Zurück-Taste
 Der Verlauf ist flach wie in einer App: Menü-Reiter ersetzen sich gegenseitig, Unterseiten (Abschuss eintragen/bearbeiten, Detailseite eines Spezialisten) liegen eine Stufe darüber. „Zurück“ führt von einer Unterseite zur Liste und von einem Reiter direkt aus der App.
