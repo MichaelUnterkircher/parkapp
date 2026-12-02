@@ -66,6 +66,15 @@ Preis je kg für **Tier**, je kg für **Kalb, Schmaltier, Spießer (J-Hirsch), T
 
 Ranger (eigenes Gebiet) oder Admin in der Liste bzw. Detailseite: **Gesperrt** (unbefristet), **Gesperrt für … Tage** oder **Sperre aufheben**. Gesperrt wird in ganzen Kalendertagen: der heutige Tag zählt als erster Sperrtag, z.B. am 02.12. für 10 Tage gesperrt → wieder ab 12.12. (0:00 Uhr). Der Entnahmespezialist sieht einen roten Hinweis („Gesperrt“ bzw. „Gesperrt noch für X Tage – wieder ab TT.MM.“, täglich heruntergezählt) und kann bis dahin keine Entnahme starten. Anmelden und seine Daten ansehen kann er weiterhin.
 
+## Handyansicht
+Auf schmalen Bildschirmen (bis 760 px) werden Tabellen durch aufklappbare Einträge ersetzt:
+- **Abschüsse** (alle Rollen): oben Stück, Datum, Zone, Schütze und Preis; aufgeklappt alle Daten zur Wildart (Körpermaße, Begleitung, Schüsse, Distanz, Ort mit Karte). Fehlabschüsse haben einen roten Rand.
+- **Filter & Sortierung** der Abschuss-Liste liegen in einer eigenen Klappe.
+- **Ranger- und Spezialistenlisten**: Name und Status oben, Kontaktdaten und Knöpfe aufgeklappt.
+- **Gebiete / Mein Gebiet**: jeder Entnahmekreis ist eine Klappe (mit Anzahl Gemeinden und Zonen).
+- **Entnahmen, Detailseite, Meine Abschüsse / Meine Entnahmen**: kompakte Listen bzw. eingeklappte Abschnitte.
+Am Computer bleibt die Tabellenansicht unverändert.
+
 ## Betrieb auf Cloudflare
 
 - **Adresse:** https://parkapp.michael-unterkircher.workers.dev
