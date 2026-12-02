@@ -96,8 +96,9 @@ button:disabled { opacity: .6; cursor: default; }
 .auth .switch { margin-top: 1rem; font-size: .93rem; color: var(--muted); }
 @media (max-width: 720px) {
   .auth { grid-template-columns: 1fr; }
-  .auth aside { flex-direction: row; padding: 1rem; gap: 1rem; }
-  .auth aside img { max-height: 90px; }
+  .auth aside { padding: 1.6rem 1rem 1.4rem; gap: .8rem; }
+  .auth aside img { max-height: 190px; }
+  .auth aside .name { font-size: 1.35rem; }
   header.top .brand small { display: none; }
 }
 
@@ -256,3 +257,11 @@ p.shootline { font-size: .9rem; color: var(--muted); margin: -.3rem 0 .7rem; }
 .shootform { display: grid; gap: .5rem; }
 .shootform label { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
 .shootform input, .shootform select { padding: .35rem .5rem; }
+
+/* Startbildschirm beim Laden */
+.splash { position: fixed; inset: 0; background: var(--green); color: #fff; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 1.4rem; font-size: 1.6rem; font-weight: 650; letter-spacing: .03em; }
+.splash img { height: min(46vh, 360px); width: auto; }
+/* iPhone: Inhalt nicht unter die Statusleiste schieben */
+header.top { padding-top: max(.6rem, env(safe-area-inset-top)); }
+.auth aside { padding-top: max(2rem, env(safe-area-inset-top)); }

@@ -2,14 +2,20 @@
 <html lang="de">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Parkapp – Nationalpark Stilfser Joch</title>
   <meta name="theme-color" content="#1f402d">
-  <link rel="icon" type="image/png" href="/logo-bird.png">
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Parkapp">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <div id="app"><p class="loading">Lade …</p></div>
+  <div id="app"><div class="splash"><img src="/logo.png" alt="Nationalpark Stilfser Joch"><div>Parkapp</div></div></div>
   <script src="/xlsx.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
