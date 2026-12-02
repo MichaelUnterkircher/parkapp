@@ -220,3 +220,15 @@ td.price { white-space: nowrap; } td.price small { white-space: normal; max-widt
 .pricebox .sum { border-top: 1px solid var(--line); margin-top: .3rem; padding-top: .4rem; font-weight: 700; font-size: 1.05rem; }
 .outing.banned { border-color: var(--red); box-shadow: inset 0 4px 0 var(--red); background: #fdf1ef; }
 .ban-title { color: var(--red); font-size: 1.5rem; font-weight: 700; margin-bottom: .4rem; }
+
+/* Export & Körpermaße-Editor */
+.exportcard .colgroups { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .6rem; margin: .4rem 0 .9rem; }
+.exportcard fieldset { border: 1px solid var(--line); border-radius: 8px; padding: .4rem .7rem .6rem; margin: 0; }
+.exportcard legend { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 0 .3rem; }
+.exportcard fieldset label { display: flex; gap: .4rem; align-items: center; font-size: .9rem; padding: .12rem 0; cursor: pointer; }
+.exportcard .toolbar input[type=date] { padding: .3rem .5rem; }
+.classbtns.small { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); margin-bottom: .8rem; }
+.classbtns.small button { padding: .45rem .4rem; font-size: .9rem; }
+table.bioedit input, table.bioedit select { padding: .35rem .45rem; width: 100%; }
+table.bioedit td:nth-child(1) { min-width: 200px; }
+table.bioedit td { vertical-align: middle; }

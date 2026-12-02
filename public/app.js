@@ -652,7 +652,10 @@ async function viewOutings() {
   const totalMin = day.reduce((s, o) => s + (new Date(o.ended_at || now) - new Date(o.started_at)) / 60000, 0);
 
   return h('div', {},
-    h('h1', {}, 'Entnahmen'),
+    h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Entnahmen'), h('span', { class: 'spacer' }),
+      h('button', { type: 'button', class: 'ghost', onclick: () => { state.exportOutings = !state.exportOutings; render(); } }, state.exportOutings ? 'Export schließen' : 'Excel-Export Ausgänge')),
+    state.exportOutings ? exportPanel({ id: 'outings', title: 'Excel-Export Ausgänge', groups: outingExportGroups(), sheet: 'Ausgänge', file: 'Ausgaenge',
+      load: async (from, to) => (await api(`/outings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).outings }) : null,
     h('div', { class: 'card' },
       h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Jetzt unterwegs'), h('span', { class: 'spacer' }),
         h('span', { class: 'badge ' + (active.length ? 'active' : 'inactive') }, `${active.length} ${active.length === 1 ? 'Person' : 'Personen'}`),
@@ -731,7 +734,213 @@ async function viewSettings() {
         field('Kalb, Schmaltier, Spießer (J-Hirsch), T-Hirsch – Preis je kg (€)', h('input', { name: 'other', inputmode: 'decimal', value: num(prices.other) })),
         field('Fehlabschuss – erhöhter Preis je kg (€)', h('input', { name: 'wrong', inputmode: 'decimal', value: num(prices.wrong) })),
         field('Mehrwertsteuersatz (%)', h('input', { name: 'vat', inputmode: 'decimal', value: num(prices.vat), placeholder: 'z.B. 10' })),
-        h('button', { type: 'submit' }, 'Speichern'))));
+        h('button', { type: 'submit' }, 'Speichern'))),
+    await bioEditorCard());
+}
+
+/* ---------- Excel-Export ---------- */
+
+const xlFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+function xlSerial(iso) {
+  if (!iso) return null;
+  const p = Object.fromEntries(xlFmt.formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) / 864e5 + 25569;
+}
+const xlDate = (iso) => (iso ? Math.floor(xlSerial(iso)) : null);
+const xlTime = (iso) => (iso ? xlSerial(iso) % 1 : null);
+const yesNo = (b) => (b ? 'ja' : 'nein');
+
+function loadCols(id, all) {
+  try {
+    const saved = JSON.parse(localStorage.getItem('parkapp.export.' + id) || 'null');
+    if (Array.isArray(saved)) return new Set(saved.filter((k) => all.includes(k)));
+  } catch { /* Speicher nicht verfügbar */ }
+  return new Set(all);
+}
+function saveCols(id, set) {
+  try { localStorage.setItem('parkapp.export.' + id, JSON.stringify([...set])); } catch { /* egal */ }
+}
+
+// Export-Bereich mit Zeitraum und Spalten-Häkchen
+function exportPanel({ id, title, groups, load, sheet, file }) {
+  const all = groups.flatMap((g) => g.cols.map((c) => c.key));
+  const chosen = loadCols(id, all);
+  state.exportRange ??= {};
+  const range = (state.exportRange[id] ??= { from: `${new Date().getFullYear()}-01-01`, to: todayStr() });
+  const fromIn = h('input', { type: 'date', value: range.from, onchange: (e) => { range.from = e.target.value; } });
+  const toIn = h('input', { type: 'date', value: range.to, onchange: (e) => { range.to = e.target.value; } });
+  const box = h('div', { class: 'msg', role: 'status' });
+  const boxes = {};
+  const sync = () => { saveCols(id, chosen); for (const [k, el] of Object.entries(boxes)) el.checked = chosen.has(k); };
+  const btn = h('button', { type: 'button', onclick: async () => {
+    box.className = 'msg'; box.textContent = '';
+    const cols = groups.flatMap((g) => g.cols).filter((c) => chosen.has(c.key));
+    if (!cols.length) return showMsg(box, 'Bitte mindestens eine Spalte auswählen.');
+    if (!fromIn.value || !toIn.value || fromIn.value > toIn.value) return showMsg(box, 'Bitte einen gültigen Zeitraum wählen.');
+    btn.disabled = true;
+    try {
+      const from = localDayRange(fromIn.value).from;
+      const to = localDayRange(toIn.value).to;
+      const items = await load(from, to);
+      const blob = window.makeXlsx(sheet, cols.map((c) => ({ label: c.label, type: c.type || 'text' })), items.map((it) => cols.map((c) => c.get(it))));
+      const a = h('a', { href: URL.createObjectURL(blob), download: `${file}_${fromIn.value}_bis_${toIn.value}.xlsx` });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      showMsg(box, `${items.length} ${items.length === 1 ? 'Zeile' : 'Zeilen'} exportiert.`, true);
+    } catch (e) { showMsg(box, e.message); } finally { btn.disabled = false; }
+  } }, 'Excel herunterladen');
+  return h('div', { class: 'card exportcard' },
+    h('h2', {}, title),
+    h('div', { class: 'toolbar' }, h('span', {}, 'Von'), fromIn, h('span', {}, 'bis'), toIn, h('span', { class: 'spacer' }),
+      h('button', { type: 'button', class: 'small ghost', onclick: () => { all.forEach((k) => chosen.add(k)); sync(); } }, 'Alle Spalten'),
+      h('button', { type: 'button', class: 'small ghost', onclick: () => { chosen.clear(); sync(); } }, 'Keine')),
+    h('div', { class: 'colgroups' }, groups.map((g) => h('fieldset', {},
+      h('legend', {}, g.label),
+      g.cols.map((c) => h('label', {}, (boxes[c.key] = h('input', { type: 'checkbox', checked: chosen.has(c.key),
+        onchange: (e) => { e.target.checked ? chosen.add(c.key) : chosen.delete(c.key); saveCols(id, chosen); } })), c.label))))),
+    box, btn);
+}
+
+function killExportGroups() {
+  const bioFields = new Map();
+  for (const [, list] of Object.entries(KILL_CFG.biometrics)) for (const [k, label, unit] of list) if (!bioFields.has(k)) bioFields.set(k, [label, unit]);
+  return [
+    { label: 'Abschuss', cols: [
+      { key: 'datum', label: 'Datum', type: 'date', get: (k) => xlDate(k.shot_at) },
+      { key: 'uhrzeit', label: 'Uhrzeit', type: 'time', get: (k) => xlTime(k.shot_at) },
+      { key: 'stueck', label: 'Stück', get: (k) => classLabel(k.animal_class) },
+      { key: 'fehl', label: 'Fehlabschuss', get: (k) => yesNo(k.wrong_kill) },
+      { key: 'zone', label: 'Zone', get: (k) => k.zone_name },
+      { key: 'gemeinde', label: 'Entnahmegemeinde', get: (k) => k.community_name },
+      { key: 'kreis', label: 'Entnahmekreis', get: (k) => k.circle_name },
+      { key: 'gebiet', label: 'Gebiet', get: (k) => k.area_name },
+    ] },
+    { label: 'Schütze', cols: [
+      { key: 'schuetze', label: 'Schütze', get: (k) => `${k.shooter_first} ${k.shooter_last}` },
+      { key: 'benutzer', label: 'Benutzername', get: (k) => k.shooter_username || '' },
+      { key: 'protokoll', label: 'Entnahme-Eintrag vorhanden', get: (k) => yesNo(k.in_outing) },
+    ] },
+    { label: 'Ort und Schuss', cols: [
+      { key: 'ort', label: 'Ort', get: (k) => k.location },
+      { key: 'lat', label: 'Breitengrad', type: 'num', get: (k) => k.lat },
+      { key: 'lng', label: 'Längengrad', type: 'num', get: (k) => k.lng },
+      { key: 'schuesse', label: 'Abgegebene Schüsse', type: 'num', get: (k) => k.shots },
+      { key: 'distanz', label: 'Distanz (m)', type: 'num', get: (k) => k.distance_m },
+    ] },
+    { label: 'Begleitung', cols: [
+      ...KILL_CFG.companions.map(([c, label]) => ({ key: 'beg_' + c, label: 'Begleitung ' + label, type: 'num', get: (k) => k.companions[c] || 0 })),
+      { key: 'beg_sum', label: 'Begleitung gesamt', type: 'num', get: (k) => Object.values(k.companions).reduce((a, b) => a + b, 0) },
+    ] },
+    { label: 'Körpermaße', cols: [...bioFields].map(([key, [label, unit]]) => ({
+      key: 'bio_' + key, label: unit && unit !== 'bool' ? `${label} (${unit})` : label, type: unit === 'bool' ? 'text' : 'num',
+      get: (k) => { const v = k.biometrics[key]; return v === undefined ? null : unit === 'bool' ? yesNo(v) : v; },
+    })) },
+    { label: 'Preis', cols: [
+      { key: 'preis_kg', label: 'Preis je kg (€)', type: 'money', get: (k) => k.price_per_kg },
+      { key: 'mwst', label: 'MwSt (%)', type: 'num', get: (k) => k.vat_percent },
+      { key: 'netto', label: 'Netto (€)', type: 'money', get: (k) => k.price_net },
+      { key: 'mwst_betrag', label: 'MwSt-Betrag (€)', type: 'money', get: (k) => (k.price_gross != null ? Math.round((k.price_gross - k.price_net) * 100) / 100 : null) },
+      { key: 'brutto', label: 'Gesamt (€)', type: 'money', get: (k) => k.price_gross },
+    ] },
+    { label: 'Erfassung', cols: [
+      { key: 'erfasst', label: 'Eingetragen von', get: (k) => `${k.recorder_first} ${k.recorder_last}` },
+    ] },
+  ];
+}
+
+function outingExportGroups() {
+  const durMin = (o) => Math.round(((o.ended_at ? new Date(o.ended_at) : new Date()) - new Date(o.started_at)) / 60000);
+  return [
+    { label: 'Ausgang', cols: [
+      { key: 'datum', label: 'Datum', type: 'date', get: (o) => xlDate(o.started_at) },
+      { key: 'beginn', label: 'Beginn', type: 'datetime', get: (o) => xlSerial(o.started_at) },
+      { key: 'ende', label: 'Ende', type: 'datetime', get: (o) => xlSerial(o.ended_at) },
+      { key: 'dauer_min', label: 'Dauer (Minuten)', type: 'num', get: durMin },
+      { key: 'dauer', label: 'Dauer (h:mm)', get: (o) => { const m = durMin(o); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; } },
+      { key: 'status', label: 'Status', get: (o) => (o.ended_at ? 'beendet' : 'unterwegs') },
+    ] },
+    { label: 'Person', cols: [
+      { key: 'vorname', label: 'Vorname', get: (o) => o.first_name },
+      { key: 'nachname', label: 'Nachname', get: (o) => o.last_name },
+      { key: 'benutzer', label: 'Benutzername', get: (o) => o.username || '' },
+      { key: 'telefon', label: 'Telefon', get: (o) => o.phone || '' },
+      { key: 'email', label: 'E-Mail', get: (o) => o.email || '' },
+    ] },
+    { label: 'Ort', cols: [
+      { key: 'zone', label: 'Zone', get: (o) => o.zone_name },
+      { key: 'gemeinde', label: 'Entnahmegemeinde', get: (o) => o.community_name },
+      { key: 'kreis', label: 'Entnahmekreis', get: (o) => o.circle_name },
+      { key: 'gebiet', label: 'Gebiet', get: (o) => o.area_name },
+    ] },
+  ];
+}
+
+/* ---------- Körpermaße-Editor (Admin) ---------- */
+
+function bioKey(label, taken) {
+  let k = label.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 34);
+  if (!k) k = 'feld';
+  if (!/^[a-z]/.test(k)) k = 'f_' + k;
+  let out = k;
+  for (let n = 2; taken.has(out); n++) out = k + '_' + n;
+  return out;
+}
+
+async function bioEditorCard() {
+  const cfg = await api('/kills/config');
+  const ed = Object.fromEntries(cfg.classes.map(([c]) => [c, cfg.biometrics[c].map(([key, label, unit, max]) =>
+    unit === 'bool' ? { key, label, type: 'bool', unit: '', max: '' } : { key, label, type: 'num', unit, max })]));
+  let cls = state.bioCls && ed[state.bioCls] ? state.bioCls : cfg.classes[0][0];
+  const wrap = h('div', {});
+  const box = h('div', { class: 'msg', role: 'status' });
+  const allKeys = () => new Set(Object.values(ed).flat().map((f) => f.key).filter(Boolean));
+
+  function draw() {
+    const list = ed[cls];
+    const move = (i, d) => { const j = i + d; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; draw(); };
+    wrap.replaceChildren(
+      h('div', { class: 'classbtns small' }, cfg.classes.map(([c, label]) => h('button', { type: 'button', class: c === cls ? 'sel' : 'ghost',
+        onclick: () => { cls = state.bioCls = c; draw(); } }, `${label} (${ed[c].length})`))),
+      h('table', { class: 'bioedit' },
+        h('thead', {}, h('tr', {}, ['Bezeichnung', 'Art', 'Einheit', 'Max.', ''].map((t) => h('th', {}, t)))),
+        h('tbody', {}, list.map((f, i) => h('tr', {},
+          h('td', {}, h('input', { value: f.label, placeholder: 'z.B. Rosenumfang', oninput: (e) => { f.label = e.target.value; } })),
+          h('td', {}, (() => { const sel = h('select', { disabled: f.key === 'gewicht', onchange: (e) => { f.type = e.target.value; draw(); } },
+            h('option', { value: 'num' }, 'Zahl'), h('option', { value: 'bool' }, 'Ja / Nein')); sel.value = f.type; return sel; })()),
+          h('td', {}, f.type === 'bool' ? '–' : h('input', { value: f.unit, size: 5, placeholder: 'cm', oninput: (e) => { f.unit = e.target.value; } })),
+          h('td', {}, f.type === 'bool' ? '–' : h('input', { value: f.max, size: 6, inputmode: 'decimal', oninput: (e) => { f.max = e.target.value; } })),
+          h('td', {}, h('div', { class: 'actions' },
+            h('button', { type: 'button', class: 'small ghost', disabled: i === 0, title: 'nach oben', onclick: () => move(i, -1) }, '↑'),
+            h('button', { type: 'button', class: 'small ghost', disabled: i === list.length - 1, title: 'nach unten', onclick: () => move(i, 1) }, '↓'),
+            h('button', { type: 'button', class: 'small danger', disabled: f.key === 'gewicht',
+              title: f.key === 'gewicht' ? 'Wird für die Preisberechnung benötigt' : 'Feld entfernen',
+              onclick: () => { list.splice(i, 1); draw(); } }, '✕'))))))),
+      h('div', { class: 'actions', style: 'margin-top:.6rem' },
+        h('button', { type: 'button', class: 'ghost', onclick: () => { list.push({ key: '', label: '', type: 'num', unit: '', max: 1000 }); draw(); } }, '+ Feld hinzufügen'),
+        h('span', { class: 'spacer', style: 'flex:1' }),
+        h('button', { type: 'button', class: 'small ghost', onclick: async () => {
+          if (!confirm('Alle Wildarten auf die ursprünglichen Körpermaße zurücksetzen?')) return;
+          try { await api('/settings/biometrics', { method: 'DELETE' }); KILL_CFG = null; render(); } catch (e) { showMsg(box, e.message); }
+        } }, 'Standard wiederherstellen'),
+        h('button', { type: 'button', onclick: async () => {
+          const taken = allKeys();
+          for (const l of Object.values(ed)) for (const f of l) {
+            if (!f.label.trim()) return showMsg(box, 'Bitte allen Feldern eine Bezeichnung geben (oder leere Felder entfernen).');
+            if (!f.key) { f.key = bioKey(f.label, taken); taken.add(f.key); }
+          }
+          try {
+            await api('/settings/biometrics', { method: 'PUT', body: { biometrics: ed } });
+            KILL_CFG = null;
+            showMsg(box, 'Körpermaße gespeichert.', true);
+          } catch (e) { showMsg(box, e.message); }
+        } }, 'Speichern')));
+  }
+  draw();
+  return h('div', { class: 'card' },
+    h('h2', {}, 'Körpermaße je Wildart'),
+    h('p', { class: 'lead', style: 'margin-top:0' }, 'Diese Felder erscheinen beim Eintragen eines Abschusses. „Gewicht“ wird für den Preis gebraucht und kann nur umbenannt werden. Entfernte Felder bleiben bei alten Abschüssen gespeichert, werden aber nicht mehr angezeigt.'),
+    box, wrap);
 }
 
 /* ---------- Abschüsse ---------- */
@@ -806,7 +1015,10 @@ async function viewKills() {
   for (const k of kills) counts[k.animal_class] = (counts[k.animal_class] || 0) + 1;
   return h('div', {},
     h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Abschüsse'), yearSel, h('span', { class: 'spacer' }),
+      h('button', { type: 'button', class: 'ghost', onclick: () => { state.exportKills = !state.exportKills; render(); } }, state.exportKills ? 'Export schließen' : 'Excel-Export'),
       h('a', { href: '#/abschuss/neu', class: 'btnlink primary' }, '+ Abschuss eintragen')),
+    state.exportKills ? exportPanel({ id: 'kills', title: 'Excel-Export Abschüsse', groups: killExportGroups(), sheet: 'Abschüsse', file: 'Abschuesse',
+      load: async (from, to) => (await api(`/kills?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).kills.reverse() }) : null,
     h('div', { class: 'chips' }, KILL_CFG.classes.map(([k, label]) => h('span', { class: 'chip' }, label, h('b', {}, String(counts[k] || 0)))),
       h('span', { class: 'chip total' }, 'Gesamt', h('b', {}, String(kills.length))),
       h('span', { class: 'chip wrong' }, 'Fehlabschüsse', h('b', {}, String(kills.filter((k) => k.wrong_kill).length))),

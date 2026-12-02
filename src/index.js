@@ -526,7 +526,7 @@ route('POST', '/api/specialists/:id/status', { roles: STAFF }, async ({ env, use
 
 const OUTING_SELECT = `
   SELECT o.id, o.started_at, o.ended_at,
-         u.id AS user_id, u.first_name, u.last_name, u.phone,
+         u.id AS user_id, u.first_name, u.last_name, u.phone, u.username, u.email,
          z.id AS zone_id, z.name AS zone_name,
          cm.name AS community_name, ci.name AS circle_name, a.id AS area_id, a.name AS area_name
   FROM outings o
@@ -600,7 +600,7 @@ route('GET', '/api/outings/active', { roles: STAFF }, async ({ env, user }) => {
 route('GET', '/api/outings', { roles: STAFF }, async ({ env, user, url }) => {
   const from = new Date(url.searchParams.get('from') || '');
   const to = new Date(url.searchParams.get('to') || '');
-  if (isNaN(from) || isNaN(to) || to <= from || to - from > 8 * 864e5) fail(400, 'Ungültiger Zeitraum');
+  if (isNaN(from) || isNaN(to) || to <= from || to - from > 800 * 864e5) fail(400, 'Ungültiger Zeitraum');
   const args = [to.toISOString(), from.toISOString()];
   const sql = OUTING_SELECT + ' WHERE o.started_at < ? AND (o.ended_at IS NULL OR o.ended_at >= ?)' +
     scopeFilter(user, args) + ' ORDER BY o.started_at';
@@ -775,7 +775,7 @@ async function outingMatch(env, userId, zoneId, atIso) {
 }
 
 route('GET', '/api/kills/config', { roles: ALL }, async ({ env }) =>
-  json({ classes: KILL_CLASSES, companions: COMPANION_CLASSES, biometrics: BIOMETRICS, prices: await getPrices(env) }));
+  json({ classes: KILL_CLASSES, companions: COMPANION_CLASSES, biometrics: await getBiometrics(env), prices: await getPrices(env) }));
 
 // Schützen-Vorschlag: wer war laut Entnahme-Protokoll zu dieser Zeit in der Zone, plus alle aus der Gemeinde
 route('GET', '/api/kills/shooters', { roles: STAFF }, async ({ env, user, url }) => {
@@ -822,7 +822,7 @@ async function readKill(env, user, body) {
     if (n) companions[k] = n;
   }
   const biometrics = {};
-  for (const [key, label, unit, max] of BIOMETRICS[animal_class]) {
+  for (const [key, label, unit, max] of (await getBiometrics(env))[animal_class]) {
     const v = body.biometrics?.[key];
     if (v === '' || v == null) continue;
     if (unit === 'bool') { biometrics[key] = !!v; continue; }
@@ -965,4 +965,47 @@ route('POST', '/api/specialists/:id/ban', { roles: STAFF }, async ({ env, user, 
   } else if (body.mode !== 'none') fail(400, 'Ungültige Auswahl');
   await env.DB.prepare("UPDATE users SET banned = ?, banned_until = ?, updated_at = datetime('now') WHERE id = ?").bind(banned, until, params.id).run();
   return json({ ok: true });
+});
+
+/* ---------- Körpermaße je Wildart (Admin) ---------- */
+
+async function getBiometrics(env) {
+  const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'biometrics'").first();
+  if (!r) return BIOMETRICS;
+  try {
+    const b = JSON.parse(r.value);
+    return Object.fromEntries(CLASS_KEYS.map((k) => [k, Array.isArray(b[k]) ? b[k] : BIOMETRICS[k]]));
+  } catch { return BIOMETRICS; }
+}
+
+route('PUT', '/api/settings/biometrics', { roles: ADMIN }, async ({ env, body }) => {
+  const input = body.biometrics;
+  if (!input || typeof input !== 'object') fail(400, 'Ungültige Daten');
+  const out = {};
+  for (const [cls, clsLabel] of KILL_CLASSES) {
+    const list = input[cls];
+    if (!Array.isArray(list) || list.length > 40) fail(400, `Felder für ${clsLabel} sind ungültig`);
+    const seen = new Set();
+    out[cls] = list.map((f) => {
+      const key = String(f.key || '');
+      if (!/^[a-z][a-z0-9_]{0,39}$/.test(key) || seen.has(key)) fail(400, `Ungültiges oder doppeltes Feld bei ${clsLabel}`);
+      seen.add(key);
+      const label = text(f.label, `Bezeichnung (${clsLabel})`, { max: 60 });
+      if (f.type === 'bool') return [key, label, 'bool'];
+      const unit = text(f.unit, 'Einheit', { required: false, max: 15 }) || '';
+      const max = Number(f.max);
+      if (!isFinite(max) || max <= 0 || max > 1e6) fail(400, `Maximalwert bei „${label}“ ist ungültig`);
+      return [key, label, unit, max];
+    });
+    const g = out[cls].find(([k]) => k === 'gewicht');
+    if (!g || g[2] === 'bool') fail(400, `${clsLabel}: Das Feld „Gewicht“ wird für den Preis benötigt und muss eine Zahl bleiben`);
+  }
+  await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('biometrics', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(out)).run();
+  return json({ biometrics: out });
+});
+
+route('DELETE', '/api/settings/biometrics', { roles: ADMIN }, async ({ env }) => {
+  await env.DB.prepare("DELETE FROM settings WHERE key = 'biometrics'").run();
+  return json({ biometrics: BIOMETRICS });
 });
