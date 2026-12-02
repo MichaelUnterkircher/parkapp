@@ -498,7 +498,7 @@ const sameDay = (a, b) => new Date(a).toLocaleDateString('de-DE', { timeZone: TZ
 const sinceLabel = (iso, now) => (sameDay(iso, now) ? fmtTime(iso) : fmtDateTime(iso));
 
 async function viewOuting() {
-  const { active, zones, lock } = await api('/outings/current');
+  const { active, zones, lock, stats } = await api('/outings/current');
   const box = h('div', { class: 'msg', role: 'status' });
   const act = async (fn) => {
     try { await fn(); state.choosingZone = false; render(); } catch (e) { showMsg(box, e.message); }
@@ -526,7 +526,20 @@ async function viewOuting() {
     body = h('div', { class: 'card outing' },
       h('button', { class: 'bigbtn', onclick: () => { state.choosingZone = true; render(); } }, 'Entnahme starten'));
   }
-  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body);
+  const mins = (m) => fmtDuration(0, m * 60000);
+  const statsCard = h('div', { class: 'card' },
+    h('h2', {}, 'Meine Entnahmen'),
+    h('div', { class: 'stats' },
+      h('div', {}, h('b', {}, String(stats.count)), h('span', {}, stats.count === 1 ? 'Teilnahme' : 'Teilnahmen')),
+      h('div', {}, h('b', {}, mins(stats.minutes)), h('span', {}, 'unterwegs gesamt'))),
+    stats.zones.length ? h('table', { class: 'statstable' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Zone'), h('th', {}, 'Anzahl'), h('th', {}, 'Zeit'))),
+      h('tbody', {}, stats.zones.map((z) => h('tr', {},
+        h('td', {}, z.zone_name, h('small', {}, z.community_name)),
+        h('td', {}, String(z.count)),
+        h('td', {}, mins(z.minutes))))))
+      : h('p', { class: 'empty' }, 'Noch keine Entnahmen.'));
+  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body, statsCard);
 }
 
 /* ---------- Entnahmen (Ranger / Admin) ---------- */

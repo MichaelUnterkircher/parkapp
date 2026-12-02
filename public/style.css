@@ -164,3 +164,9 @@ button.bigbtn.danger:hover { background: #8c2f22; }
 .rulebox label { display: flex; gap: .35rem; align-items: center; font-size: .92rem; cursor: pointer; }
 .rulebox small { color: var(--muted); font-size: .82rem; }
 button.bigbtn:disabled { background: #c9d1cb; border-color: #c9d1cb; color: #6b746e; opacity: 1; }
+
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-bottom: .8rem; }
+.stats > div { background: var(--green-soft); border-radius: 10px; padding: .7rem .8rem; text-align: center; }
+.stats b { display: block; font-size: 1.45rem; color: var(--green); }
+.stats span { font-size: .85rem; color: var(--muted); }
+table.statstable td:not(:first-child), table.statstable th:not(:first-child) { text-align: right; white-space: nowrap; }

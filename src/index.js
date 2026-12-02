@@ -550,6 +550,7 @@ route('GET', '/api/outings/current', { roles: ['specialist'] }, async ({ env, us
   ).bind(user.community_id).all();
   const lock = await zoneLock(env, user);
   return json({
+    stats: await outingStats(env, user.id),
     active: await activeOuting(env, user.id),
     rule: lock.rule, lock,
     zones: zones.map((z) => ({ ...z, allowed: !lock.zoneId || lock.zoneId === z.id })),
@@ -642,3 +643,28 @@ route('PUT', '/api/circles/:id/zone-rule', { roles: STAFF }, async ({ env, user,
   await env.DB.prepare('UPDATE circles SET zone_rule = ? WHERE id = ?').bind(body.zone_rule, params.id).run();
   return json({ ok: true });
 });
+
+/* ---------- Statistik für den Entnahmespezialisten ---------- */
+
+async function outingStats(env, userId) {
+  const { results } = await env.DB.prepare(
+    `SELECT o.started_at, o.ended_at, z.name AS zone_name, cm.name AS community_name
+     FROM outings o JOIN zones z ON z.id = o.zone_id JOIN communities cm ON cm.id = z.community_id
+     WHERE o.user_id = ?`
+  ).bind(userId).all();
+  const now = Date.now();
+  const zones = {};
+  let minutes = 0;
+  for (const o of results) {
+    const m = Math.max(0, ((o.ended_at ? Date.parse(o.ended_at) : now) - Date.parse(o.started_at)) / 60000);
+    minutes += m;
+    const z = (zones[o.zone_name + '|' + o.community_name] ??= { zone_name: o.zone_name, community_name: o.community_name, count: 0, minutes: 0 });
+    z.count++;
+    z.minutes += m;
+  }
+  return {
+    count: results.length,
+    minutes: Math.round(minutes),
+    zones: Object.values(zones).map((z) => ({ ...z, minutes: Math.round(z.minutes) })).sort((a, b) => b.count - a.count || b.minutes - a.minutes),
+  };
+}
