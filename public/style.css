@@ -285,3 +285,77 @@ ul.shotlist li small { flex-basis: 100%; color: var(--muted); }
 .shotpick { display: grid; gap: .4rem; }
 .shotpick button { text-align: left; padding: .55rem .75rem; }
 .shotpick button.sel { background: var(--amber); border-color: var(--amber); color: #fff; }
+
+/* ---------- Aufklappbare Einträge (vor allem Handy) ---------- */
+details.fold {
+  background: #fff; border: 1px solid var(--line); border-radius: var(--radius);
+  margin-bottom: .6rem;
+}
+details.fold > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: .6rem;
+  padding: .75rem .9rem; -webkit-tap-highlight-color: transparent;
+}
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::marker { content: ''; }
+.f-sum { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
+.f-sum > .f-line { width: 100%; }
+.f-sum h2 { margin: 0; }
+.f-chev { color: var(--muted); font-size: 1.4rem; line-height: 1; transition: transform .15s; }
+details.fold[open] > summary .f-chev { transform: rotate(90deg); }
+details.fold[open] > summary { border-bottom: 1px solid var(--line); }
+.f-body { padding: .8rem .9rem .9rem; }
+.f-line { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.f-line .spacer { flex: 1; }
+.f-sub { display: block; width: 100%; color: var(--muted); font-size: .84rem; margin-top: .1rem; }
+.f-price { color: var(--green); white-space: nowrap; }
+.foldlist { margin-top: .4rem; }
+details.fold.wrongfold { border-left: 4px solid var(--red); }
+details.fold .actions { margin-top: .9rem; display: flex; flex-wrap: wrap; gap: .4rem; }
+details.fold dl.facts { gap: .35rem .9rem; font-size: .93rem; }
+.card > details.fold:last-child { margin-bottom: 0; }
+
+/* innerhalb von Karten ohne eigenen Rahmen */
+details.fold.plain { border: 0; border-left: 3px solid var(--green-soft); border-radius: 0; margin: .8rem 0 0; background: transparent; }
+details.fold.plain > summary { padding: .3rem 0 .3rem .8rem; }
+details.fold.plain[open] > summary { border-bottom: 0; }
+details.fold.plain > .f-body { padding: .3rem 0 .3rem .8rem; }
+details.fold.circle { padding: 0; }
+
+/* Abschnitt einer Karte als Klappe (Meine Abschüsse usw.) */
+details.fold.plain.section { border-left: 0; margin: 0; }
+details.fold.plain.section > summary { padding: 0; }
+details.fold.plain.section > .f-body { padding: .8rem 0 0; }
+details.fold.filterfold > .f-body { padding-top: .7rem; }
+
+ul.outlist { list-style: none; margin: 0; padding: 0; }
+ul.outlist li { padding: .6rem 0; border-bottom: 1px solid var(--line); }
+ul.outlist li:last-child { border-bottom: 0; }
+
+.mobilefilter { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem .6rem; }
+.mobilefilter label { font-size: .8rem; color: var(--muted); display: block; }
+.mobilefilter select, .mobilefilter input { width: 100%; margin-top: .15rem; }
+.mobilefilter .wide { grid-column: 1 / -1; }
+
+@media (max-width: 760px) {
+  header.top { padding: .45rem .8rem; gap: .6rem; }
+  header.top img { height: 34px; }
+  header.top .brand { font-size: 1.05rem; }
+  header.top .who { font-size: .78rem; }
+  header.top button { padding: .35rem .6rem; font-size: .85rem; }
+  nav.tabs { padding: 0 .4rem; }
+  nav.tabs a { padding: .6rem .7rem; font-size: .9rem; }
+  main { padding: 1rem .7rem 4rem; }
+  h1 { font-size: 1.25rem; }
+  .card { padding: .9rem .9rem; }
+  p.lead { font-size: .9rem; }
+  .area > .head button, .circle > .head button { padding: .3rem .6rem; font-size: .82rem; }
+  ul.comms li { font-size: .88rem; }
+  .toolbar { gap: .4rem; }
+}
+@media (max-width: 760px) {
+  /* Name des Kreises steht schon in der Klappe */
+  details.circle > .f-body > .head > div:first-child { display: none; }
+  /* Listen aus Klappen nicht doppelt einrahmen */
+  .card:has(> .foldlist) { background: transparent; border: 0; padding: 0; }
+  dl.facts { grid-template-columns: minmax(7.5rem, max-content) 1fr; }
+}

@@ -48,6 +48,24 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
+// Handyansicht & aufklappbare Einträge (Zustand bleibt beim automatischen Aktualisieren erhalten)
+const MOBILE_Q = window.matchMedia('(max-width: 760px)');
+const isMobile = () => MOBILE_Q.matches;
+MOBILE_Q.addEventListener?.('change', () => { if (state.me) render(); });
+const openFolds = new Set();
+function fold(key, summary, body, { open = false, cls = '' } = {}) {
+  const isOpen = openFolds.has(key) || (open && !openFolds.has('!' + key));
+  const d = h('details', { class: 'fold ' + cls, open: isOpen },
+    h('summary', {}, h('div', { class: 'f-sum' }, summary), h('span', { class: 'f-chev', 'aria-hidden': 'true' }, '›')),
+    h('div', { class: 'f-body' }, body));
+  d.addEventListener('toggle', () => {
+    if (d.open) { openFolds.add(key); openFolds.delete('!' + key); } else { openFolds.delete(key); openFolds.add('!' + key); }
+  });
+  return d;
+}
+const factList = (pairs) => h('dl', { class: 'facts' }, pairs.filter(Boolean).filter(([, v]) => v !== null && v !== undefined && v !== '')
+  .map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+
 const fmtDate = (s) => (s ? s.slice(0, 10).split('-').reverse().join('.') : '–');
 const fullName = (u) => `${u.first_name} ${u.last_name}`;
 const field = (label, input) => h('label', { class: 'f' }, label, input);
@@ -314,7 +332,7 @@ async function viewStructure() {
         h('button', { class: 'small ghost', onclick: () => rename('areas', a, 'Gebiet') }, 'Umbenennen'),
         h('button', { class: 'small danger', onclick: () => remove('areas', a, 'Gebiet') }, 'Löschen')),
       a.circles.length ? null : h('p', { class: 'empty' }, 'Noch keine Entnahmekreise.'),
-      a.circles.map((c) => h('div', { class: 'circle' },
+      a.circles.map((c) => circleBox(c,
         h('div', { class: 'head' },
           h('div', { style: 'flex:1' }, h('div', { class: 'tag' }, 'Entnahmekreis'), h('strong', {}, c.name)),
           h('button', { class: 'small ghost', onclick: () => rename('circles', c, 'Entnahmekreis') }, 'Umbenennen'),
@@ -342,6 +360,15 @@ async function viewStructure() {
           (name) => api('/circles', { method: 'POST', body: { area_id: a.id, name } }))))));
 }
 
+function circleBox(c, ...children) {
+  if (!isMobile()) return h('div', { class: 'circle' }, ...children);
+  const zones = c.communities.reduce((n, cm) => n + cm.zones.length, 0);
+  return fold('circle-' + c.id,
+    [h('div', { class: 'tag' }, 'Entnahmekreis'), h('strong', {}, c.name),
+     h('div', { class: 'f-sub' }, `${c.communities.length} Gemeinden · ${zones} Zonen`)],
+    children, { cls: 'plain circle' });
+}
+
 async function viewMyArea() {
   const { areas } = await api('/structure');
   const isSpec = state.me.role === 'specialist';
@@ -350,8 +377,8 @@ async function viewMyArea() {
     areas.length ? null : h('p', { class: 'empty' }, 'Dir ist noch kein Gebiet zugeordnet.'),
     areas.map((a) => h('div', { class: 'card area' },
       h('div', { class: 'tag' }, 'Gebiet'), h('h2', {}, a.name),
-      a.circles.map((c) => h('div', { class: 'circle' },
-        h('div', { class: 'tag' }, 'Entnahmekreis'), h('strong', {}, c.name),
+      a.circles.map((c) => circleBox(c,
+        isMobile() ? null : h('div', { class: 'tag' }, 'Entnahmekreis'), isMobile() ? null : h('strong', {}, c.name),
         isSpec ? null : zoneRuleControl(c),
         c.communities.map((cm) => h('div', { class: 'comm' + (isSpec && cm.id === state.me.community?.id ? ' mine' : '') },
           h('strong', {}, cm.name), ' ',
@@ -455,17 +482,25 @@ async function viewRangers() {
       ed ? null : h('p', { class: 'lead', style: 'margin-top:0' }, 'Der Ranger meldet sich mit Benutzername und Startpasswort an und muss danach ein eigenes Passwort festlegen.'),
       rangerForm),
     h('div', { class: 'card tablewrap' },
-      rangers.length ? h('table', {},
-        h('thead', {}, h('tr', {}, ['Name', 'Benutzername', 'Zuständigkeit', 'Status', ''].map((t) => h('th', {}, t)))),
-        h('tbody', {}, rangers.map((r) => h('tr', {},
-          h('td', {}, fullName(r), r.email ? h('small', {}, r.email) : null, r.phone ? h('small', {}, r.phone) : null),
-          h('td', {}, r.username),
-          h('td', {}, r.area_ids.map((id) => areaName[id]).join(', ') || '–'),
-          h('td', {}, h('span', { class: 'badge ' + r.status }, STATUS[r.status]),
-            r.must_change_password ? h('small', {}, 'Startpasswort noch nicht geändert') : null),
-          h('td', {}, h('div', { class: 'actions' },
-            h('button', { class: 'small ghost', onclick: () => { state.editRanger = r; render(); window.scrollTo(0, 0); } }, 'Bearbeiten'),
-            h('button', { class: 'small ghost', onclick: () => resetPw(r) }, 'Passwort zurücksetzen')))))))
+      rangers.length ? (() => {
+        const actions = (r) => h('div', { class: 'actions' },
+          h('button', { class: 'small ghost', onclick: () => { state.editRanger = r; render(); window.scrollTo(0, 0); } }, 'Bearbeiten'),
+          h('button', { class: 'small ghost', onclick: () => resetPw(r) }, 'Passwort zurücksetzen'));
+        if (isMobile()) return h('div', { class: 'foldlist' }, rangers.map((r) => fold(`ranger-${r.id}`,
+          [h('b', {}, fullName(r)), h('span', { class: 'badge ' + r.status }, STATUS[r.status]),
+            h('small', { class: 'f-sub' }, r.area_ids.map((id) => areaName[id]).join(', ') || 'kein Gebiet')],
+          [factList([['Benutzername', r.username], ['E-Mail', r.email], ['Telefon', r.phone],
+            ['Passwort', r.must_change_password ? 'Startpasswort noch nicht geändert' : null]]), actions(r)])));
+        return h('table', {},
+          h('thead', {}, h('tr', {}, ['Name', 'Benutzername', 'Zuständigkeit', 'Status', ''].map((t) => h('th', {}, t)))),
+          h('tbody', {}, rangers.map((r) => h('tr', {},
+            h('td', {}, fullName(r), r.email ? h('small', {}, r.email) : null, r.phone ? h('small', {}, r.phone) : null),
+            h('td', {}, r.username),
+            h('td', {}, r.area_ids.map((id) => areaName[id]).join(', ') || '–'),
+            h('td', {}, h('span', { class: 'badge ' + r.status }, STATUS[r.status]),
+              r.must_change_password ? h('small', {}, 'Startpasswort noch nicht geändert') : null),
+            h('td', {}, actions(r))))));
+      })()
         : h('p', { class: 'empty' }, 'Noch keine Ranger angelegt.')));
 }
 
@@ -492,23 +527,36 @@ async function viewSpecialists() {
     state.me.role === 'ranger' ? h('p', { class: 'lead' }, 'Angezeigt werden die Entnahmespezialisten in deinem Zuständigkeitsbereich.') : null,
     h('div', { class: 'toolbar' }, search, h('span', {}, 'Status:'), filter, h('span', { class: 'spacer' }), h('span', { class: 'tag' }, `${specialists.length} Einträge`)),
     h('div', { class: 'card tablewrap' },
-      specialists.length ? h('table', {},
-        h('thead', {}, h('tr', {}, ['Name', 'Kontakt', 'Geburtsdatum', 'Entnahmegemeinde', 'Status', ''].map((t) => h('th', {}, t)))),
-        h('tbody', {}, specialists.map((s) => h('tr', {},
-          h('td', {}, h('a', { href: `#/spezialist/${s.id}`, class: 'namelink' }, fullName(s)), h('small', {}, (s.username ? s.username + ' · ' : '') + 'registriert ' + fmtDate(s.created_at))),
-          h('td', {}, h('a', { href: 'mailto:' + s.email }, s.email), h('small', {}, h('a', { href: 'tel:' + s.phone.replace(/[^+0-9]/g, '') }, s.phone))),
-          h('td', {}, fmtDate(s.birth_date)),
-          h('td', {}, s.community_name, h('small', {}, `${s.circle_name} · ${s.area_name}`)),
-          h('td', {}, h('span', { class: 'badge ' + s.status }, STATUS[s.status]),
-            banState(s) ? h('div', {}, h('span', { class: 'badge wrong' }, banText(banState(s)))) : null),
-          h('td', {}, h('div', { class: 'actions' },
-            s.status === 'pending' ? [
-              h('button', { class: 'small', onclick: () => setStatus(s, 'active') }, 'Freischalten'),
-              h('button', { class: 'small danger', onclick: () => setStatus(s, 'rejected', `Registrierung von ${fullName(s)} ablehnen?`) }, 'Ablehnen'),
-            ] : null,
-            s.status === 'active' ? h('button', { class: 'small danger', onclick: () => setStatus(s, 'inactive', `${fullName(s)} deaktivieren?`) }, 'Deaktivieren') : null,
-            ['rejected', 'inactive'].includes(s.status) ? h('button', { class: 'small ghost', onclick: () => setStatus(s, 'active') }, 'Aktivieren') : null,
-            s.status === 'active' ? banButtons(s) : null))))))
+      specialists.length ? (() => {
+        const actions = (s) => h('div', { class: 'actions' },
+          s.status === 'pending' ? [
+            h('button', { class: 'small', onclick: () => setStatus(s, 'active') }, 'Freischalten'),
+            h('button', { class: 'small danger', onclick: () => setStatus(s, 'rejected', `Registrierung von ${fullName(s)} ablehnen?`) }, 'Ablehnen'),
+          ] : null,
+          s.status === 'active' ? h('button', { class: 'small danger', onclick: () => setStatus(s, 'inactive', `${fullName(s)} deaktivieren?`) }, 'Deaktivieren') : null,
+          ['rejected', 'inactive'].includes(s.status) ? h('button', { class: 'small ghost', onclick: () => setStatus(s, 'active') }, 'Aktivieren') : null,
+          s.status === 'active' ? banButtons(s) : null);
+        const tel = (p) => h('a', { href: 'tel:' + p.replace(/[^+0-9]/g, '') }, p);
+        if (isMobile()) return h('div', { class: 'foldlist' }, specialists.map((s) => fold(`spec-${s.id}`,
+          [h('b', {}, fullName(s)), h('span', { class: 'badge ' + s.status }, STATUS[s.status]),
+            banState(s) ? h('span', { class: 'badge wrong' }, banState(s).permanent ? 'gesperrt' : `gesperrt ${banState(s).days} T.`) : null,
+            h('small', { class: 'f-sub' }, `${s.community_name} · ${s.circle_name}`)],
+          [factList([['Telefon', tel(s.phone)], ['E-Mail', h('a', { href: 'mailto:' + s.email }, s.email)], ['Benutzername', s.username],
+            ['Geburtsdatum', fmtDate(s.birth_date)], ['Gebiet', s.area_name], ['Registriert', fmtDate(s.created_at)],
+            ['Sperre', banState(s) ? banText(banState(s)) : null]]),
+          h('p', {}, h('a', { href: `#/spezialist/${s.id}`, class: 'btnlink' }, 'Alle Daten, Entnahmen und Abschüsse →')),
+          actions(s)])));
+        return h('table', {},
+          h('thead', {}, h('tr', {}, ['Name', 'Kontakt', 'Geburtsdatum', 'Entnahmegemeinde', 'Status', ''].map((t) => h('th', {}, t)))),
+          h('tbody', {}, specialists.map((s) => h('tr', {},
+            h('td', {}, h('a', { href: `#/spezialist/${s.id}`, class: 'namelink' }, fullName(s)), h('small', {}, (s.username ? s.username + ' · ' : '') + 'registriert ' + fmtDate(s.created_at))),
+            h('td', {}, h('a', { href: 'mailto:' + s.email }, s.email), h('small', {}, tel(s.phone))),
+            h('td', {}, fmtDate(s.birth_date)),
+            h('td', {}, s.community_name, h('small', {}, `${s.circle_name} · ${s.area_name}`)),
+            h('td', {}, h('span', { class: 'badge ' + s.status }, STATUS[s.status]),
+              banState(s) ? h('div', {}, h('span', { class: 'badge wrong' }, banText(banState(s)))) : null),
+            h('td', {}, actions(s))))));
+      })()
         : h('p', { class: 'empty' }, 'Keine Einträge.')));
 }
 
@@ -680,20 +728,21 @@ async function viewOuting() {
   if (!active && !state.choosingZone) state.timer = setInterval(render, 60000);
   await killConfig();
   const { kills } = await api('/kills/mine');
-  const myKills = h('div', { class: 'card' }, h('h2', {}, `Meine Abschüsse (${kills.length})`),
-    kills.length ? h('div', { class: 'killcards' }, kills.map((k) => h('div', { class: 'killcard' },
-      h('div', { class: 'kc-head' }, h('b', {}, classLabel(k.animal_class)), h('span', {}, fmtDateTime(k.shot_at))),
-      h('div', {}, `${k.zone_name} · ${k.location}`),
-      h('small', {}, `${k.shots} ${k.shots === 1 ? 'Schuss' : 'Schüsse'}${k.distance_m ? ' · ' + k.distance_m + ' m' : ''}`),
-      biometricsText(k.animal_class, k.biometrics) !== '–' ? h('small', {}, biometricsText(k.animal_class, k.biometrics)) : null)))
-      : h('p', { class: 'empty' }, 'Noch keine Abschüsse eingetragen.'));
-  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body, shootCard, myKills, statsCard(stats, 'Meine Entnahmen'));
+  const myKills = h('div', { class: 'card' },
+    fold('my-kills', h('h2', { style: 'margin:0' }, `Meine Abschüsse (${kills.length})`),
+      killCards(kills, { showShooter: false, showPrice: false }), { cls: 'plain section', open: !isMobile() }));
+  const myStats = h('div', { class: 'card' },
+    fold('my-stats', [h('h2', { style: 'margin:0' }, 'Meine Entnahmen'), h('small', { class: 'f-sub' }, `${stats.count} Teilnahmen · ${mins(stats.minutes)}`)],
+      statsBody(stats), { cls: 'plain section', open: !isMobile() }));
+  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body, shootCard, myKills, myStats);
 }
 
 const mins = (m) => fmtDuration(0, m * 60000);
 function statsCard(stats, title) {
-  return h('div', { class: 'card' },
-    h('h2', {}, title),
+  return h('div', { class: 'card' }, h('h2', {}, title), statsBody(stats));
+}
+function statsBody(stats) {
+  return h('div', {},
     h('div', { class: 'stats' },
       h('div', {}, h('b', {}, String(stats.count)), h('span', {}, stats.count === 1 ? 'Teilnahme' : 'Teilnahmen')),
       h('div', {}, h('b', {}, mins(stats.minutes)), h('span', {}, 'unterwegs gesamt'))),
@@ -729,18 +778,31 @@ async function viewSpecialistDetail(id) {
         h('dl', { class: 'facts' }, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
         s.status === 'active' ? h('div', { class: 'actions', style: 'margin-top:1rem' }, banButtons(s)) : null),
       statsCard(stats, 'Entnahmen gesamt')),
-    h('div', { class: 'card tablewrap' }, h('h2', {}, `Abschüsse (${kills.length})`), killTable(kills, { showShooter: false, editable: true })),
-    h('div', { class: 'card tablewrap' },
-      h('h2', {}, `Alle Entnahmen (${outings.length})`),
-      outings.length ? h('table', {},
-        h('thead', {}, h('tr', {}, ['Datum', 'Zone', 'Beginn', 'Ende', 'Dauer'].map((t) => h('th', {}, t)))),
-        h('tbody', {}, outings.map((o) => h('tr', {},
-          h('td', {}, new Date(o.started_at).toLocaleDateString('de-DE', { timeZone: TZ, weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' })),
-          h('td', {}, o.zone_name, h('small', {}, o.community_name)),
-          h('td', {}, fmtTime(o.started_at)),
-          h('td', {}, o.ended_at ? [sinceLabel(o.ended_at, o.started_at), o.auto_ended ? h('small', { class: 'warn' }, 'automatisch beendet') : null] : h('span', { class: 'badge active' }, 'unterwegs')),
-          h('td', {}, fmtDuration(o.started_at, o.ended_at || now))))))
-        : h('p', { class: 'empty' }, 'Noch keine Entnahmen.')));
+    h('div', { class: 'card tablewrap' }, fold(`det-kills-${id}`, h('h2', { style: 'margin:0' }, `Abschüsse (${kills.length})`),
+      killTable(kills, { showShooter: false, editable: true }), { cls: 'plain section', open: !isMobile() })),
+    h('div', { class: 'card tablewrap' }, fold(`det-outings-${id}`, h('h2', { style: 'margin:0' }, `Alle Entnahmen (${outings.length})`),
+      !outings.length ? h('p', { class: 'empty' }, 'Noch keine Entnahmen.')
+        : isMobile() ? outingList(outings, now, { showName: false })
+        : h('table', {},
+          h('thead', {}, h('tr', {}, ['Datum', 'Zone', 'Beginn', 'Ende', 'Dauer'].map((t) => h('th', {}, t)))),
+          h('tbody', {}, outings.map((o) => h('tr', {},
+            h('td', {}, new Date(o.started_at).toLocaleDateString('de-DE', { timeZone: TZ, weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' })),
+            h('td', {}, o.zone_name, h('small', {}, o.community_name)),
+            h('td', {}, fmtTime(o.started_at)),
+            h('td', {}, o.ended_at ? [sinceLabel(o.ended_at, o.started_at), o.auto_ended ? h('small', { class: 'warn' }, 'automatisch beendet') : null] : h('span', { class: 'badge active' }, 'unterwegs')),
+            h('td', {}, fmtDuration(o.started_at, o.ended_at || now)))))), { cls: 'plain section', open: !isMobile() })));
+}
+
+// Kompakte Liste der Ausgänge für das Handy
+function outingList(outings, now, { showName = true, dayRef = null } = {}) {
+  return h('ul', { class: 'outlist' }, outings.map((o) => h('li', {},
+    h('div', { class: 'f-line' },
+      showName ? h('a', { href: `#/spezialist/${o.user_id}`, class: 'namelink' }, `${o.first_name} ${o.last_name}`)
+        : h('b', {}, new Date(o.started_at).toLocaleDateString('de-DE', { timeZone: TZ, weekday: 'short', day: '2-digit', month: '2-digit' })),
+      h('span', { class: 'spacer' }), h('b', {}, fmtDuration(o.started_at, o.ended_at || now))),
+    h('small', { class: 'f-sub' }, `${o.zone_name} (${o.community_name}) · ${sinceLabel(o.started_at, dayRef || o.started_at)}–`,
+      o.ended_at ? sinceLabel(o.ended_at, dayRef || o.started_at) : h('span', { class: 'badge active' }, 'unterwegs'),
+      o.auto_ended ? h('span', { class: 'warn' }, ' · automatisch beendet') : null))));
 }
 
 /* ---------- Entnahmen (Ranger / Admin) ---------- */
@@ -811,7 +873,7 @@ async function viewOutings() {
     h('div', { class: 'card tablewrap' },
       h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Tagesübersicht'), dateInput, userSelect, h('span', { class: 'spacer' }),
         h('span', { class: 'tag' }, `${day.length} Entnahmen · ${fmtDuration(0, totalMin * 60000)} gesamt`)),
-      day.length ? h('table', {},
+      day.length ? isMobile() ? outingList(day, now, { dayRef: from }) : h('table', {},
         h('thead', {}, h('tr', {}, ['Name', 'Zone', 'Beginn', 'Ende', 'Dauer'].map((t) => h('th', {}, t)))),
         h('tbody', {}, day.map((o) => h('tr', {},
           h('td', {}, h('a', { href: `#/spezialist/${o.user_id}`, class: 'namelink' }, `${o.first_name} ${o.last_name}`), h('small', {}, tel(o.phone))),
@@ -1148,8 +1210,46 @@ function counter(value, onChange, min = 0) {
 }
 
 const KILL_SORT = { Datum: 'date', Stück: 'class', Zone: 'zone', Schütze: 'shooter', Ort: 'place', 'Schüsse / Distanz': 'shots', Preis: 'price' };
+function killActions(k) {
+  return h('div', { class: 'actions' },
+    h('a', { href: `#/abschuss/${k.id}`, class: 'btnlink' }, 'Bearbeiten'),
+    h('button', { class: 'small danger', onclick: async () => {
+      if (!confirm(`Abschuss „${classLabel(k.animal_class)}“ vom ${fmtDateTime(k.shot_at)} wirklich löschen?`)) return;
+      try { await api(`/kills/${k.id}`, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); }
+    } }, 'Löschen'));
+}
+
+// Aufklappbare Karten: oben das Wichtigste, aufgeklappt alle Daten zum Stück
+function killCards(kills, { showShooter = true, editable = false, showPrice = true } = {}) {
+  if (!kills.length) return h('p', { class: 'empty' }, 'Keine Abschüsse.');
+  return h('div', { class: 'foldlist' }, kills.map((k) => {
+    const bio = (KILL_CFG.biometrics[k.animal_class] || []).filter(([key]) => k.biometrics?.[key] !== undefined && k.biometrics[key] !== '')
+      .map(([key, label, unit]) => [label, unit === 'bool' ? (k.biometrics[key] ? 'ja' : 'nein') : `${String(k.biometrics[key]).replace('.', ',')}${unit && unit !== 'Stk.' ? ' ' + unit : ''}`]);
+    return fold(`kill-${k.id}`, [
+      h('div', { class: 'f-line' }, h('b', {}, classLabel(k.animal_class)),
+        k.wrong_kill ? h('span', { class: 'badge wrong' }, 'Fehlabschuss') : null,
+        k.shot_report_id ? h('span', { class: 'badge pending', title: 'aus Schussmeldung' }, '🎯') : null,
+        h('span', { class: 'spacer' }), showPrice && k.price_gross != null ? h('b', { class: 'f-price' }, euro(k.price_gross)) : null),
+      h('small', { class: 'f-sub' }, `${fmtDateTime(k.shot_at)} · ${k.zone_name} (${k.community_name})${showShooter ? ' · ' + k.shooter_first + ' ' + k.shooter_last : ''}`),
+    ], [
+      factList([
+        showShooter && ['Schütze', [h('a', { href: `#/spezialist/${k.shooter_id}`, class: 'namelink' }, `${k.shooter_first} ${k.shooter_last}`),
+          k.in_outing ? null : h('small', { class: 'warn' }, ' ohne Entnahme-Eintrag')]],
+        ['Ort', [k.location, k.lat != null ? [' ', h('a', { href: `https://www.google.com/maps?q=${k.lat},${k.lng}`, target: '_blank', rel: 'noopener' }, '📍 Karte')] : null]],
+        ['Entnahmekreis', k.circle_name],
+        ['Schüsse', String(k.shots)], ['Distanz', k.distance_m ? `${k.distance_m} m` : null],
+        ['Begleitung', companionsText(k.companions)],
+        ...bio,
+        showPrice && k.price_gross != null && ['Preis', `${String(k.biometrics.gewicht).replace('.', ',')} kg × ${euro(k.price_per_kg)}${k.vat_percent ? ' + ' + String(k.vat_percent).replace('.', ',') + ' % MwSt' : ''} = ${euro(k.price_gross)}`],
+      ]),
+      editable ? killActions(k) : null,
+    ], { cls: k.wrong_kill ? 'wrongfold' : '' });
+  }));
+}
+
 function killTable(kills, { showShooter = true, editable = false, sort = null } = {}) {
   if (!kills.length) return h('p', { class: 'empty' }, 'Keine Abschüsse.');
+  if (isMobile()) return killCards(kills, { showShooter, editable });
   const th = (t) => {
     const key = KILL_SORT[t];
     if (!sort || !key) return h('th', {}, t);
@@ -1173,12 +1273,7 @@ function killTable(kills, { showShooter = true, editable = false, sort = null } 
       h('td', { class: 'bio' }, biometricsText(k.animal_class, k.biometrics)),
       h('td', { class: 'price' }, k.price_gross != null ? [h('b', {}, euro(k.price_gross)),
         h('small', {}, `${String(k.biometrics.gewicht).replace('.', ',')} kg × ${euro(k.price_per_kg)}${k.vat_percent ? ' + ' + String(k.vat_percent).replace('.', ',') + ' % MwSt' : ''}`)] : '–'),
-      editable ? h('td', {}, h('div', { class: 'actions' },
-        h('a', { href: `#/abschuss/${k.id}`, class: 'btnlink' }, 'Bearbeiten'),
-        h('button', { class: 'small danger', onclick: async () => {
-          if (!confirm(`Abschuss „${classLabel(k.animal_class)}“ vom ${fmtDateTime(k.shot_at)} wirklich löschen?`)) return;
-          try { await api(`/kills/${k.id}`, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); }
-        } }, 'Löschen'))) : null))));
+      editable ? h('td', {}, killActions(k)) : null))));
 }
 
 async function viewKills() {
@@ -1248,11 +1343,20 @@ async function viewKills() {
       KILL_CFG.classes.map(([k, label]) => chip(label, counts[k] || 0, { active: F.classes.includes(k), onclick: () => toggleClass(k) })),
       chip('Gesamt', kills.length, { active: !anyFilter, cls: 'total', onclick: () => { state.killFilter = { classes: [], wrong: false, area: '', circle: '', community: '', zone: '', shooter: '', q: '' }; render(); } }),
       chip('Fehlabschüsse', kills.filter((k) => k.wrong_kill).length, { active: F.wrong, cls: 'wrong', onclick: () => { F.wrong = !F.wrong; render(); } })),
-    h('div', { class: 'toolbar killfilter' }, areaSel, circleSel, commSel, zoneSel, shooterSel, search,
-      anyFilter ? h('button', { type: 'button', class: 'small ghost', onclick: () => { state.killFilter = { classes: [], wrong: false, area: '', circle: '', community: '', zone: '', shooter: '', q: '' }; render(); } }, 'Filter zurücksetzen') : null,
-      h('span', { class: 'spacer' }),
-      h('span', { class: 'tag' }, anyFilter ? `${shown.length} von ${kills.length} angezeigt` : `${kills.length} Abschüsse`),
-      h('span', { class: 'chip total' }, 'Summe', h('b', {}, euro(shown.reduce((t, k) => t + (k.price_gross || 0), 0))))),
+    (() => {
+      const resetBtn = anyFilter ? h('button', { type: 'button', class: 'small ghost', onclick: () => { state.killFilter = { classes: [], wrong: false, area: '', circle: '', community: '', zone: '', shooter: '', q: '' }; render(); } }, 'Filter zurücksetzen') : null;
+      const info = [h('span', { class: 'tag' }, anyFilter ? `${shown.length} von ${kills.length} angezeigt` : `${kills.length} Abschüsse`),
+        h('span', { class: 'chip total' }, 'Summe', h('b', {}, euro(shown.reduce((t, k) => t + (k.price_gross || 0), 0))))];
+      if (!isMobile()) return h('div', { class: 'toolbar killfilter' }, areaSel, circleSel, commSel, zoneSel, shooterSel, search, resetBtn, h('span', { class: 'spacer' }), info);
+      const sortSel = h('select', { onchange: (e) => { const [k, d] = e.target.value.split(':'); S.key = k; S.dir = Number(d); render(); } },
+        [['date:-1', 'Neueste zuerst'], ['date:1', 'Älteste zuerst'], ['class:1', 'Nach Stück'], ['zone:1', 'Nach Gebiet/Zone'], ['shooter:1', 'Nach Schütze'], ['price:-1', 'Höchster Preis zuerst']]
+          .map(([v, t]) => h('option', { value: v }, t)));
+      sortSel.value = `${S.key}:${S.dir}`;
+      const active = [F.area, F.circle, F.community, F.zone, F.shooter, F.q].filter(Boolean).length;
+      return [fold('killfilter', [h('b', {}, 'Filter & Sortierung'), active ? h('span', { class: 'badge active' }, `${active} aktiv`) : null],
+        h('div', { class: 'killfilter mobilefilter' }, field('Sortierung', sortSel), areaSel, circleSel, commSel, zoneSel, shooterSel, search, resetBtn), { cls: 'filterfold' }),
+        h('div', { class: 'toolbar' }, info)];
+    })(),
     h('div', { class: 'card tablewrap' }, shown.length || !kills.length
       ? killTable(shown, { editable: true, sort: { ...S, onSort: (key) => { S.dir = S.key === key ? -S.dir : key === 'date' || key === 'price' || key === 'shots' ? -1 : 1; S.key = key; render(); } } })
       : h('p', { class: 'empty' }, 'Keine Abschüsse für diese Filter.')));
