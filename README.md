@@ -45,7 +45,7 @@ Preis je kg für **Tier**, je kg für **Kalb, Schmaltier, Spießer (J-Hirsch), T
 
 ## Sperre für Entnahmespezialisten
 
-Ranger (eigenes Gebiet) oder Admin in der Liste bzw. Detailseite: **Gesperrt** (unbefristet), **Gesperrt für … Tage** oder **Sperre aufheben**. Der Entnahmespezialist sieht einen roten Hinweis („Gesperrt“ bzw. „Gesperrt noch für X Tage“, täglich heruntergezählt) und kann bis zum Ablauf keine Entnahme starten. Anmelden und seine Daten ansehen kann er weiterhin.
+Ranger (eigenes Gebiet) oder Admin in der Liste bzw. Detailseite: **Gesperrt** (unbefristet), **Gesperrt für … Tage** oder **Sperre aufheben**. Gesperrt wird in ganzen Kalendertagen: der heutige Tag zählt als erster Sperrtag, z.B. am 02.12. für 10 Tage gesperrt → wieder ab 12.12. (0:00 Uhr). Der Entnahmespezialist sieht einen roten Hinweis („Gesperrt“ bzw. „Gesperrt noch für X Tage – wieder ab TT.MM.“, täglich heruntergezählt) und kann bis dahin keine Entnahme starten. Anmelden und seine Daten ansehen kann er weiterhin.
 
 ## Betrieb auf Cloudflare
 

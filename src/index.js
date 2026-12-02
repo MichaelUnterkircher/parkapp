@@ -563,7 +563,8 @@ route('GET', '/api/outings/current', { roles: ['specialist'] }, async ({ env, us
 
 route('POST', '/api/outings/start', { roles: ['specialist'] }, async ({ env, user, body }) => {
   const ban = banInfo(user);
-  if (ban) fail(403, ban.permanent ? 'Du bist gesperrt und kannst keine Entnahme starten.' : `Du bist noch ${ban.days} ${ban.days === 1 ? 'Tag' : 'Tage'} gesperrt.`);
+  if (ban) fail(403, ban.permanent ? 'Du bist gesperrt und kannst keine Entnahme starten.'
+    : `Du bist noch ${ban.days} ${ban.days === 1 ? 'Tag' : 'Tage'} gesperrt (wieder ab ${ban.free_from.split('-').reverse().join('.')}).`);
   const zoneId = id(body.zone_id, 'Zone');
   const zone = await env.DB.prepare('SELECT id FROM zones WHERE id = ? AND community_id = ?').bind(zoneId, user.community_id).first();
   if (!zone) fail(400, 'Diese Zone gehört nicht zu deiner Entnahmegemeinde');
@@ -931,10 +932,21 @@ route('PUT', '/api/settings/prices', { roles: ADMIN }, async ({ env, body }) => 
 
 /* ---------- Sperre ---------- */
 
+// Sperre in ganzen Kalendertagen (Europe/Rome): der heutige Tag zählt als erster Sperrtag,
+// banned_until ist 0:00 Uhr des ersten freien Tages.
+const dayNum = (ymd) => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10)) / 864e5;
+function romeMidnight(ymd) {
+  const t = Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10));
+  return new Date(t - localParts(new Date(t)).hour * 3600e3); // Rom ist UTC+1 bzw. +2
+}
+function addDays(ymd, n) {
+  return new Date((dayNum(ymd) + n) * 864e5).toISOString().slice(0, 10);
+}
 function banInfo(u) {
   if (u.banned) return { permanent: true };
   if (u.banned_until && Date.parse(u.banned_until) > Date.now()) {
-    return { permanent: false, until: u.banned_until, days: Math.ceil((Date.parse(u.banned_until) - Date.now()) / 864e5) };
+    const freeDay = localParts(new Date(u.banned_until)).date;
+    return { permanent: false, until: u.banned_until, free_from: freeDay, days: dayNum(freeDay) - dayNum(localParts(new Date()).date) };
   }
   return null;
 }
@@ -949,7 +961,7 @@ route('POST', '/api/specialists/:id/ban', { roles: STAFF }, async ({ env, user, 
   else if (body.mode === 'days') {
     const d = Number(body.days);
     if (!Number.isInteger(d) || d < 1 || d > 3650) fail(400, 'Bitte eine Anzahl Tage zwischen 1 und 3650 angeben');
-    until = new Date(Date.now() + d * 864e5).toISOString();
+    until = romeMidnight(addDays(localParts(new Date()).date, d)).toISOString();
   } else if (body.mode !== 'none') fail(400, 'Ungültige Auswahl');
   await env.DB.prepare("UPDATE users SET banned = ?, banned_until = ?, updated_at = datetime('now') WHERE id = ?").bind(banned, until, params.id).run();
   return json({ ok: true });

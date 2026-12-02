@@ -539,7 +539,7 @@ async function viewOuting() {
     body = h('div', { class: 'card outing banned' },
       h('div', { class: 'ban-title' }, ban.permanent ? 'Du bist gesperrt' : `Gesperrt noch für ${ban.days} ${ban.days === 1 ? 'Tag' : 'Tage'}`),
       h('p', {}, ban.permanent ? 'Du kannst derzeit keine Entnahme starten. Bitte wende dich an deinen Ranger.'
-        : `Du kannst ab ${fmtDateTime(ban.until)} Uhr wieder eine Entnahme starten.`));
+        : `Du kannst ab ${ymdDe(ban.free_from)} wieder eine Entnahme starten.`));
   } else if (state.choosingZone) {
     body = h('div', { class: 'card outing' },
       h('h2', {}, 'In welcher Zone bist du unterwegs?'),
@@ -681,13 +681,18 @@ async function viewOutings() {
 
 /* ---------- Sperre ---------- */
 
+const romeDay = (d) => new Date(d).toLocaleDateString('sv-SE', { timeZone: TZ }); // YYYY-MM-DD
+const ymdNum = (ymd) => Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7) - 1, +ymd.slice(8, 10)) / 864e5;
+const ymdDe = (ymd) => ymd.split('-').reverse().join('.');
 function banState(s) {
   if (s.banned) return { permanent: true };
-  if (s.banned_until && new Date(s.banned_until) > new Date())
-    return { permanent: false, until: s.banned_until, days: Math.ceil((new Date(s.banned_until) - new Date()) / 864e5) };
+  if (s.banned_until && new Date(s.banned_until) > new Date()) {
+    const free = romeDay(s.banned_until);
+    return { permanent: false, until: s.banned_until, free_from: free, days: ymdNum(free) - ymdNum(romeDay(new Date())) };
+  }
   return null;
 }
-const banText = (b) => b.permanent ? 'Gesperrt' : `Gesperrt noch ${b.days} ${b.days === 1 ? 'Tag' : 'Tage'} (bis ${fmtDateTime(b.until)})`;
+const banText = (b) => b.permanent ? 'Gesperrt' : `Gesperrt noch ${b.days} ${b.days === 1 ? 'Tag' : 'Tage'} – wieder ab ${ymdDe(b.free_from)}`;
 function banButtons(s) {
   const set = async (body, question) => {
     if (question && !confirm(question)) return;
@@ -697,7 +702,7 @@ function banButtons(s) {
   return [
     h('button', { class: 'small danger', onclick: () => set({ mode: 'permanent' }, `${fullName(s)} sperren?\n\nEr/sie kann dann keine Entnahme mehr starten, bis die Sperre aufgehoben wird.`) }, 'Gesperrt'),
     h('button', { class: 'small danger', onclick: () => {
-      const d = prompt(`${fullName(s)} für wie viele Tage sperren?`, '15');
+      const d = prompt(`${fullName(s)} für wie viele Tage sperren?\n(Der heutige Tag zählt als erster Sperrtag.)`, '15');
       if (d === null) return;
       const n = parseInt(d, 10);
       if (!(n >= 1)) return alert('Bitte eine Zahl ab 1 eingeben.');
