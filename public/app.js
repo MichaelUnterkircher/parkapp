@@ -113,11 +113,14 @@ async function render() {
   }
   if (state.me.must_change_password) return mount(appLayout('', viewPassword(true)));
   const allowed = NAV[state.me.role].map(([r]) => r);
-  const killRoute = /^abschuss\/(neu|\d+)$/.exec(route);
+  const killRoute = /^abschuss\/(neu(?:-\d+)?|\d+)$/.exec(route);
   if (killRoute && allowed.includes('abschuesse')) {
     const placeholder = h('p', { class: 'loading' }, 'Lade …');
     mount(appLayout('abschuesse', placeholder));
-    try { placeholder.replaceWith(await viewKillForm(killRoute[1] === 'neu' ? null : Number(killRoute[1]))); }
+    try {
+      const k = killRoute[1];
+      placeholder.replaceWith(await viewKillForm(k.startsWith('neu') ? null : Number(k), k.startsWith('neu-') ? Number(k.slice(4)) : null));
+    }
     catch (err) { placeholder.replaceWith(h('div', { class: 'msg err' }, err.message)); }
     return;
   }
@@ -276,7 +279,8 @@ async function viewAccount() {
         },
           field('Telefonnummer', h('input', { name: 'phone', type: 'tel', value: user.phone || '' })),
           h('button', { type: 'submit', class: 'ghost' }, 'Speichern'))),
-      viewPassword(false)));
+      viewPassword(false)),
+    user.role !== 'specialist' ? await pushCard() : null);
 }
 
 /* ---------- Struktur ---------- */
@@ -758,7 +762,6 @@ async function viewOutings() {
     api(`/shots?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
   ]);
   state.timer = setInterval(render, 60000);
-  const pushInfo = await pushCard();
   const shotsCard = h('div', { class: 'card' },
     h('h2', {}, `Schussmeldungen ${state.day === todayStr() ? 'heute' : 'am ' + ymdDe(state.day)} (${shots.length})`),
     shots.length ? h('ul', { class: 'shotlist' }, shots.map((x) => h('li', {},
@@ -767,6 +770,8 @@ async function viewOutings() {
       ` · ${x.zone_name || '–'}${x.community_name ? ' (' + x.community_name + ')' : ''} `,
       x.lat != null ? h('a', { href: `https://www.google.com/maps?q=${x.lat},${x.lng}`, target: '_blank', rel: 'noopener', class: 'btnlink' }, `📍 Karte${x.accuracy ? ' ±' + x.accuracy + ' m' : ''}`) : h('small', { class: 'warn' }, 'ohne Standort'),
       x.phone ? [' ', h('a', { href: 'tel:' + x.phone.replace(/[^+0-9]/g, ''), class: 'btnlink' }, '📞 anrufen')] : null,
+      x.kill_id ? h('a', { href: `#/abschuss/${x.kill_id}`, class: 'btnlink' }, '✓ Abschuss eingetragen')
+        : h('a', { href: `#/abschuss/neu-${x.id}`, class: 'btnlink primary' }, '+ Abschuss eintragen'),
       h('small', {}, x.notified ? `Push an ${x.notified} ${x.notified === 1 ? 'Gerät' : 'Geräte'} zugestellt` : 'kein Push zugestellt'))))
       : h('p', { class: 'empty' }, 'Keine Schussmeldungen.'));
 
@@ -788,7 +793,6 @@ async function viewOutings() {
       h('button', { type: 'button', class: 'ghost', onclick: () => { state.exportOutings = !state.exportOutings; render(); } }, state.exportOutings ? 'Export schließen' : 'Excel-Export Ausgänge')),
     state.exportOutings ? exportPanel({ id: 'outings', title: 'Excel-Export Ausgänge', groups: outingExportGroups(), sheet: 'Ausgänge', file: 'Ausgaenge',
       load: async (from, to) => (await api(`/outings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).outings }) : null,
-    pushInfo,
     h('div', { class: 'card' },
       h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Jetzt unterwegs'), h('span', { class: 'spacer' }),
         h('span', { class: 'badge ' + (active.length ? 'active' : 'inactive') }, `${active.length} ${active.length === 1 ? 'Person' : 'Personen'}`),
@@ -1158,7 +1162,8 @@ function killTable(kills, { showShooter = true, editable = false, sort = null } 
       .filter((t) => t !== false).map(th))),
     h('tbody', {}, kills.map((k) => h('tr', { class: k.wrong_kill ? 'wrongrow' : null },
       h('td', {}, new Date(k.shot_at).toLocaleDateString('de-DE', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric' }), h('small', {}, fmtTime(k.shot_at) + ' Uhr')),
-      h('td', {}, h('b', {}, classLabel(k.animal_class)), k.wrong_kill ? h('span', { class: 'badge wrong' }, 'Fehlabschuss') : null),
+      h('td', {}, h('b', {}, classLabel(k.animal_class)), k.wrong_kill ? h('span', { class: 'badge wrong' }, 'Fehlabschuss') : null,
+        k.shot_report_id ? h('small', { class: 'hint ok', title: 'Mit einer Schussmeldung verknüpft' }, '🎯 aus Schussmeldung') : null),
       h('td', {}, k.zone_name, h('small', {}, `${k.community_name} · ${k.circle_name}`)),
       showShooter ? h('td', {}, h('a', { href: `#/spezialist/${k.shooter_id}`, class: 'namelink' }, `${k.shooter_first} ${k.shooter_last}`),
         k.in_outing ? null : h('small', { class: 'warn' }, 'ohne Entnahme-Eintrag')) : null,
@@ -1253,7 +1258,7 @@ async function viewKills() {
       : h('p', { class: 'empty' }, 'Keine Abschüsse für diese Filter.')));
 }
 
-async function viewKillForm(killId) {
+async function viewKillForm(killId, fromShotId = null) {
   KILL_CFG = null; // aktuelle Preise laden
   const cfg = await killConfig();
   const { areas } = await api('/structure');
@@ -1266,10 +1271,31 @@ async function viewKillForm(killId) {
     shooter_id: String(existing.shooter_id), location: existing.location, lat: existing.lat, lng: existing.lng,
     shots: existing.shots, distance_m: existing.distance_m ?? '', companions: { ...existing.companions },
     biometrics: { ...existing.biometrics }, showCompanions: Object.keys(existing.companions).length > 0, wrong_kill: existing.wrong_kill,
+    shot_report_id: existing.shot_report_id || null,
   } : {
     animal_class: '', at: toLocalInput(new Date().toISOString()), zone_id: '', shooter_id: '', location: '',
     lat: null, lng: null, shots: 1, distance_m: '', companions: {}, biometrics: {}, showCompanions: false, wrong_kill: false,
+    shot_report_id: null,
   };
+  let dayShots = [];
+  const applyShot = (x) => {
+    f.shot_report_id = x.id; f.at = toLocalInput(x.created_at);
+    if (x.zone_id) f.zone_id = String(x.zone_id);
+    f.shooter_id = String(x.user_id);
+    if (x.lat != null) { f.lat = x.lat; f.lng = x.lng; }
+  };
+  async function loadDayShots() {
+    const d = (f.at || '').slice(0, 10);
+    if (!d) { dayShots = []; return; }
+    const { from, to } = localDayRange(d);
+    try { dayShots = (await api(`/shots?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).shots; } catch { dayShots = []; }
+  }
+  if (fromShotId) {
+    const { shot } = await api(`/shots/${fromShotId}`);
+    if (shot.kill_id) throw new Error('Diese Schussmeldung ist bereits mit einem Abschuss verknüpft.');
+    applyShot(shot);
+  }
+  await loadDayShots();
   const priceEl = h('div', { class: 'pricebox' });
   function updatePrice() {
     const p = cfg.prices;
@@ -1332,12 +1358,25 @@ async function viewKillForm(killId) {
       const body = {
         animal_class: f.animal_class, shot_at: new Date(f.at).toISOString(), zone_id: Number(f.zone_id), shooter_id: Number(f.shooter_id),
         location: f.location, lat: f.lat, lng: f.lng, shots: f.shots, distance_m: f.distance_m === '' ? '' : Number(f.distance_m),
-        companions: f.companions, biometrics: f.biometrics, wrong_kill: f.wrong_kill,
+        companions: f.companions, biometrics: f.biometrics, wrong_kill: f.wrong_kill, shot_report_id: f.shot_report_id,
       };
       if (existing) await api(`/kills/${killId}`, { method: 'PUT', body });
       else await api('/kills', { method: 'POST', body });
       go('abschuesse');
     },
+      (() => {
+        const open = dayShots.filter((x) => !x.kill_id || x.id === f.shot_report_id);
+        if (!open.length && !f.shot_report_id) return null;
+        return section('Schussmeldung übernehmen',
+          h('div', { class: 'shotpick' }, open.map((x) => h('button', {
+            type: 'button', class: x.id === f.shot_report_id ? 'sel' : 'ghost',
+            onclick: () => { if (x.id === f.shot_report_id) { f.shot_report_id = null; draw(); } else { applyShot(x); loadShooters(); } },
+          }, h('b', {}, fmtTime(x.created_at)), ` ${x.first_name} ${x.last_name} · ${x.zone_name || '–'}`, x.lat != null ? ' · 📍' : '')),
+          ),
+          h('small', { class: 'hint' }, f.shot_report_id
+            ? 'Verknüpft – Uhrzeit, Zone, Schütze und Standort wurden aus der Schussmeldung übernommen und können noch angepasst werden. Erneut tippen, um die Verknüpfung zu lösen.'
+            : 'Tippen, um Uhrzeit, Zone, Schütze und Standort aus einer Schussmeldung dieses Tages zu übernehmen.'));
+      })(),
       section('Was wurde erlegt?',
         h('div', { class: 'classbtns' }, cfg.classes.map(([k, label]) => h('button', {
           type: 'button', class: f.animal_class === k ? 'sel' : 'ghost',
@@ -1346,7 +1385,7 @@ async function viewKillForm(killId) {
       section('Wann und wo?',
         h('div', { class: 'row' },
           field('Datum und Uhrzeit', h('input', { type: 'datetime-local', required: true, value: f.at, max: toLocalInput(new Date().toISOString()),
-            onchange: (e) => { f.at = e.target.value; loadShooters(); } })),
+            onchange: async (e) => { const dayChanged = e.target.value.slice(0, 10) !== f.at.slice(0, 10); f.at = e.target.value; if (dayChanged) await loadDayShots(); loadShooters(); } })),
           field('Zone', zoneSel)),
         h('div', { class: 'row' },
           h('label', { class: 'f' }, 'Schütze', shooterSel, shooterHint),

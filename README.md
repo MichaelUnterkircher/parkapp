@@ -36,7 +36,8 @@ Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/T
 ## Schuss melden und Push-Benachrichtigungen
 
 - **Entnahmespezialist:** während einer laufenden Entnahme Knopf **🎯 Schuss melden** → Hinweisfenster („Diese Meldung ersetzt nicht den Anruf beim Ranger …“) → **OK** → Name, Zone, Uhrzeit und GPS-Standort gehen als Push-Nachricht an alle aktiven Ranger des Gebiets. Danach werden die Telefonnummern der Ranger zum direkten Anrufen angezeigt. Höchstens eine Meldung pro Minute.
-- **Ranger/Admin:** auf „Entnahmen“ **Push auf diesem Gerät aktivieren** (je Handy/PC einmal; iPhone nur in der installierten App) und **Test senden**. Ein Tipp auf die Nachricht öffnet den Standort in Google Maps. Darunter die Liste **Schussmeldungen** des Tages mit Karte und Anruf-Knopf.
+- **Ranger/Admin:** unter **Mein Konto** **Push auf diesem Gerät aktivieren** (je Handy/PC einmal; iPhone nur in der installierten App) und **Test senden**. Ein Tipp auf die Nachricht öffnet den Standort in Google Maps. Auf „Entnahmen“ die Liste **Schussmeldungen** des gewählten Tages mit Karte, Anruf-Knopf und **+ Abschuss eintragen**.
+- **Verknüpfung mit Abschuss:** Im Abschuss-Formular erscheinen die Schussmeldungen des gewählten Tages; ein Tipp übernimmt Uhrzeit, Zone, Schütze und GPS-Standort. Jede Schussmeldung kann nur mit einem Abschuss verknüpft werden; verknüpfte Abschüsse sind mit „🎯 aus Schussmeldung“ gekennzeichnet.
 - Technik: Web-Push (VAPID, aes128gcm) direkt im Worker (`src/push.js`), Schlüssel werden beim ersten Aufruf erzeugt und in `settings` gespeichert; Service Worker `public/sw.js`.
 
 ## Abschüsse (Rotwild)

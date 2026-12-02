@@ -849,6 +849,16 @@ async function readKill(env, user, body) {
     if (!isFinite(n) || n < 0 || n > max) fail(400, `${label} ist ungültig`);
     biometrics[key] = n;
   }
+  let shotReportId = null;
+  if (body.shot_report_id) {
+    shotReportId = id(body.shot_report_id, 'Schussmeldung');
+    const sr = await env.DB.prepare(
+      `SELECT s.id, ci.area_id FROM shot_reports s LEFT JOIN zones z ON z.id = s.zone_id LEFT JOIN communities cm ON cm.id = z.community_id
+       LEFT JOIN circles ci ON ci.id = cm.circle_id WHERE s.id = ?`
+    ).bind(shotReportId).first();
+    if (!sr) fail(400, 'Schussmeldung existiert nicht');
+    if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(sr.area_id)) fail(403, 'Schussmeldung liegt nicht in Ihrem Gebiet');
+  }
   const wrong = !!body.wrong_kill;
   const price = calcPrice(await getPrices(env), animal_class, wrong, biometrics.gewicht);
   const lat = body.lat == null || body.lat === '' ? null : Number(body.lat);
@@ -858,18 +868,25 @@ async function readKill(env, user, body) {
     animal_class, shot_at: shotAt.toISOString(), zone_id: zone.id, shooter_id: shooterId, in_outing: inOuting ? 1 : 0,
     location: text(body.location, 'Ort', { max: 200 }), lat, lng, shots, distance_m: distance,
     companions: JSON.stringify(companions), biometrics: JSON.stringify(biometrics),
+    shot_report_id: shotReportId,
     wrong_kill: wrong ? 1 : 0, price_per_kg: price.per_kg, vat_percent: price.vat, price_net: price.net, price_gross: price.gross,
   };
 }
 
 const KILL_COLS = ['animal_class', 'shot_at', 'zone_id', 'shooter_id', 'in_outing', 'location', 'lat', 'lng', 'shots', 'distance_m', 'companions', 'biometrics',
-  'wrong_kill', 'price_per_kg', 'vat_percent', 'price_net', 'price_gross'];
+  'wrong_kill', 'price_per_kg', 'vat_percent', 'price_net', 'price_gross', 'shot_report_id'];
 
 route('POST', '/api/kills', { roles: STAFF }, async ({ env, user, body }) => {
   const k = await readKill(env, user, body);
-  const r = await env.DB.prepare(
-    `INSERT INTO kills (${KILL_COLS.join(', ')}, recorded_by) VALUES (${KILL_COLS.map(() => '?').join(', ')}, ?)`
-  ).bind(...KILL_COLS.map((c) => k[c]), user.id).run();
+  let r;
+  try {
+    r = await env.DB.prepare(
+      `INSERT INTO kills (${KILL_COLS.join(', ')}, recorded_by) VALUES (${KILL_COLS.map(() => '?').join(', ')}, ?)`
+    ).bind(...KILL_COLS.map((c) => k[c]), user.id).run();
+  } catch (e) {
+    if (isConstraint(e, 'UNIQUE')) fail(409, 'Diese Schussmeldung ist bereits mit einem anderen Abschuss verknüpft');
+    throw e;
+  }
   return json({ id: r.meta.last_row_id }, 201);
 });
 
@@ -883,9 +900,14 @@ async function killInScope(env, user, killId) {
 route('PUT', '/api/kills/:id', { roles: STAFF }, async ({ env, user, body, params }) => {
   await killInScope(env, user, params.id);
   const k = await readKill(env, user, body);
-  await env.DB.prepare(
-    `UPDATE kills SET ${KILL_COLS.map((c) => c + ' = ?').join(', ')}, updated_at = datetime('now') WHERE id = ?`
-  ).bind(...KILL_COLS.map((c) => k[c]), params.id).run();
+  try {
+    await env.DB.prepare(
+      `UPDATE kills SET ${KILL_COLS.map((c) => c + ' = ?').join(', ')}, updated_at = datetime('now') WHERE id = ?`
+    ).bind(...KILL_COLS.map((c) => k[c]), params.id).run();
+  } catch (e) {
+    if (isConstraint(e, 'UNIQUE')) fail(409, 'Diese Schussmeldung ist bereits mit einem anderen Abschuss verknüpft');
+    throw e;
+  }
   return json({ ok: true });
 });
 
@@ -1203,11 +1225,25 @@ route('GET', '/api/shots', { roles: STAFF }, async ({ env, user, url }) => {
   if (isNaN(from) || isNaN(to) || to <= from) fail(400, 'Ungültiger Zeitraum');
   const args = [from.toISOString(), to.toISOString()];
   const sql = `SELECT s.id, s.lat, s.lng, s.accuracy, s.created_at, s.notified, u.id AS user_id, u.first_name, u.last_name, u.phone,
-         z.name AS zone_name, cm.name AS community_name, a.id AS area_id, a.name AS area_name
+         s.zone_id, z.name AS zone_name, cm.name AS community_name, a.id AS area_id, a.name AS area_name,
+         (SELECT k.id FROM kills k WHERE k.shot_report_id = s.id) AS kill_id
     FROM shot_reports s JOIN users u ON u.id = s.user_id
     LEFT JOIN zones z ON z.id = s.zone_id LEFT JOIN communities cm ON cm.id = z.community_id
     LEFT JOIN circles ci ON ci.id = cm.circle_id LEFT JOIN areas a ON a.id = ci.area_id
     WHERE s.created_at >= ? AND s.created_at < ?` + scopeFilter(user, args) + ' ORDER BY s.created_at DESC';
   const { results } = await env.DB.prepare(sql).bind(...args).all();
   return json({ shots: results });
+});
+
+route('GET', '/api/shots/:id', { roles: STAFF }, async ({ env, user, params }) => {
+  const x = await env.DB.prepare(
+    `SELECT s.id, s.lat, s.lng, s.accuracy, s.created_at, s.zone_id, u.id AS user_id, u.first_name, u.last_name,
+            z.name AS zone_name, cm.name AS community_name, ci.area_id,
+            (SELECT k.id FROM kills k WHERE k.shot_report_id = s.id) AS kill_id
+     FROM shot_reports s JOIN users u ON u.id = s.user_id LEFT JOIN zones z ON z.id = s.zone_id
+     LEFT JOIN communities cm ON cm.id = z.community_id LEFT JOIN circles ci ON ci.id = cm.circle_id WHERE s.id = ?`
+  ).bind(params.id).first();
+  if (!x) fail(404, 'Schussmeldung nicht gefunden');
+  if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(x.area_id)) fail(403, 'Keine Berechtigung');
+  return json({ shot: x });
 });
