@@ -508,6 +508,113 @@ async function viewSpecialists() {
         : h('p', { class: 'empty' }, 'Keine Einträge.')));
 }
 
+/* ---------- Dialog ---------- */
+
+function modal(title, body, buttons) {
+  return new Promise((resolve) => {
+    const dlg = h('dialog', { class: 'modal' },
+      h('h2', {}, title), body,
+      h('div', { class: 'actions' }, buttons.map(([label, value, cls]) =>
+        h('button', { type: 'button', class: cls || '', onclick: () => { dlg.close(); dlg.remove(); resolve(value); } }, label))));
+    dlg.addEventListener('cancel', () => { dlg.remove(); resolve(null); });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
+/* ---------- Push (Ranger/Admin) ---------- */
+
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function keyBytes(b64) {
+  const t = b64.replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0));
+}
+async function currentSub() {
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+async function enablePush() {
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error('Benachrichtigungen wurden nicht erlaubt. Bitte in den Einstellungen des Handys/Browsers für diese Seite erlauben.');
+  const reg = await navigator.serviceWorker.ready;
+  const { publicKey } = await api('/push/key');
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+  await api('/push/subscribe', { method: 'POST', body: sub.toJSON() });
+}
+async function disablePush() {
+  const sub = await currentSub();
+  if (sub) { await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); }
+}
+
+async function pushCard() {
+  const box = h('div', { class: 'msg', role: 'status' });
+  const card = h('div', { class: 'card pushcard' });
+  if (!pushSupported()) {
+    card.append(h('b', {}, 'Push-Benachrichtigungen'), ' ', h('span', { class: 'lead' },
+      isIos() && !isStandalone() ? 'Am iPhone funktionieren sie nur in der installierten App: Teilen → „Zum Home-Bildschirm“, dann die App von dort öffnen.'
+        : 'werden von diesem Browser nicht unterstützt.'));
+    return card;
+  }
+  let sub = null, status = { subscribed: false, devices: 0 };
+  try { sub = await currentSub(); if (sub) status = await api('/push/status', { method: 'POST', body: { endpoint: sub.endpoint } }); } catch { /* egal */ }
+  const on = sub && status.subscribed && Notification.permission === 'granted';
+  const run = async (fn, okMsg) => { try { await fn(); if (okMsg) showMsg(box, okMsg, true); else render(); } catch (e) { showMsg(box, e.message); } };
+  card.append(h('div', {},
+    h('div', { class: 'toolbar', style: 'margin:0' },
+      h('b', {}, 'Push-Benachrichtigungen für Schussmeldungen'),
+      h('span', { class: 'badge ' + (on ? 'active' : 'pending') }, on ? 'aktiv auf diesem Gerät' : 'auf diesem Gerät aus'),
+      h('span', { class: 'spacer' }),
+      on ? [
+        h('button', { type: 'button', class: 'small ghost', onclick: () => run(() => api('/push/test', { method: 'POST', body: {} }), 'Testnachricht gesendet – sie sollte gleich erscheinen.') }, 'Test senden'),
+        h('button', { type: 'button', class: 'small ghost', onclick: () => run(disablePush) }, 'Ausschalten'),
+      ] : h('button', { type: 'button', class: 'small', onclick: () => run(enablePush) }, 'Auf diesem Gerät aktivieren')),
+    isIos() && !isStandalone() ? h('small', { class: 'hint warn' }, 'iPhone: Push funktioniert nur in der installierten App (Teilen → „Zum Home-Bildschirm“).') : null,
+    box));
+  return card;
+}
+
+/* ---------- Schuss melden (Entnahmespezialist) ---------- */
+
+function getPosition() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6), accuracy: Math.round(p.coords.accuracy) }),
+      () => resolve(null), { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+  });
+}
+
+async function reportShot(box) {
+  const ok = await modal('Schuss melden', h('div', {},
+    h('p', { class: 'warnbox' }, h('b', {}, 'Wichtig: '), 'Diese Meldung ersetzt ', h('b', {}, 'nicht'), ' den Anruf beim Ranger. Bitte ruf deinen Ranger nach dem Schuss zusätzlich an.'),
+    h('p', {}, 'Mit „OK“ werden dein Name und dein aktueller Standort als Push-Nachricht an die zuständigen Ranger gesendet.')),
+    [['Abbrechen', false, 'ghost'], ['OK', true]]);
+  if (!ok) return;
+  showMsg(box, 'Standort wird ermittelt …', true);
+  const pos = await getPosition();
+  try {
+    const r = await api('/shots', { method: 'POST', body: pos || {} });
+    state.shotResult = { ...r, hadPos: !!pos, at: Date.now() };
+    showShotResult(box);
+  } catch (e) { showMsg(box, e.message); }
+}
+
+// Ergebnis der letzten Schussmeldung (bleibt 15 Minuten stehen, auch beim automatischen Aktualisieren)
+function showShotResult(box) {
+  const r = state.shotResult;
+  if (!r || Date.now() - r.at > 15 * 60000) return;
+  const tel = (p) => h('a', { href: 'tel:' + p.replace(/[^+0-9]/g, ''), class: 'btnlink primary' }, `📞 ${p}`);
+  box.className = 'msg ok';
+  box.replaceChildren(
+    h('div', {}, h('b', {}, `Schuss gemeldet um ${fmtTime(new Date(r.at).toISOString())} Uhr. `),
+      r.sent ? `Push an ${r.sent} ${r.sent === 1 ? 'Gerät' : 'Geräte'} der Ranger gesendet.` : 'Kein Ranger hat Push aktiviert – bitte unbedingt anrufen!',
+      r.hadPos ? '' : ' (Standort war nicht verfügbar.)'),
+    r.rangers.some((x) => x.phone) ? h('div', { class: 'callrow' }, 'Jetzt anrufen: ', r.rangers.filter((x) => x.phone).map((x) => h('span', {}, x.name, ' ', tel(x.phone)))) : null);
+}
+
 /* ---------- Entnahme (Entnahmespezialist) ---------- */
 
 const TZ = 'Europe/Rome';
@@ -528,6 +635,7 @@ async function viewOuting() {
     h('div', { class: 'shoot-big' }, `${shooting.start} – ${shooting.end} Uhr`),
     h('small', {}, `Sonnenaufgang ${shooting.sunrise} · Sonnenuntergang ${shooting.sunset}`)) : null;
   const box = h('div', { class: 'msg', role: 'status' });
+  showShotResult(box);
   const act = async (fn) => {
     try { await fn(); state.choosingZone = false; render(); } catch (e) { showMsg(box, e.message); }
   };
@@ -539,6 +647,7 @@ async function viewOuting() {
       h('div', { class: 'zone-big' }, active.zone_name),
       h('p', { class: 'lead' }, `seit ${sinceLabel(active.started_at, now)} Uhr · ${fmtDuration(active.started_at, now)}`),
       shooting ? h('p', { class: 'autoend' }, `Wird um ${shooting.end} Uhr (Ende der Schusszeit) automatisch beendet.`) : null,
+      h('button', { class: 'bigbtn shotbtn', onclick: () => reportShot(box) }, '🎯 Schuss melden'),
       h('button', { class: 'bigbtn danger', onclick: () => confirm('Entnahme jetzt beenden?') && act(() => api('/outings/end', { method: 'POST', body: {} })) }, 'Entnahme beenden'));
     state.timer = setInterval(render, 60000);
   } else if (ban) {
@@ -643,11 +752,23 @@ const todayStr = () => new Date().toLocaleDateString('sv-SE');
 async function viewOutings() {
   state.day ??= todayStr();
   const { from, to } = localDayRange(state.day);
-  let [{ outings: active, now, windows }, { outings: day }] = await Promise.all([
+  let [{ outings: active, now, windows }, { outings: day }, { shots }] = await Promise.all([
     api('/outings/active'),
     api(`/outings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+    api(`/shots?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
   ]);
   state.timer = setInterval(render, 60000);
+  const pushInfo = await pushCard();
+  const shotsCard = h('div', { class: 'card' },
+    h('h2', {}, `Schussmeldungen ${state.day === todayStr() ? 'heute' : 'am ' + ymdDe(state.day)} (${shots.length})`),
+    shots.length ? h('ul', { class: 'shotlist' }, shots.map((x) => h('li', {},
+      h('b', {}, fmtTime(x.created_at)), ' ',
+      h('a', { href: `#/spezialist/${x.user_id}`, class: 'namelink' }, `${x.first_name} ${x.last_name}`),
+      ` · ${x.zone_name || '–'}${x.community_name ? ' (' + x.community_name + ')' : ''} `,
+      x.lat != null ? h('a', { href: `https://www.google.com/maps?q=${x.lat},${x.lng}`, target: '_blank', rel: 'noopener', class: 'btnlink' }, `📍 Karte${x.accuracy ? ' ±' + x.accuracy + ' m' : ''}`) : h('small', { class: 'warn' }, 'ohne Standort'),
+      x.phone ? [' ', h('a', { href: 'tel:' + x.phone.replace(/[^+0-9]/g, ''), class: 'btnlink' }, '📞 anrufen')] : null,
+      h('small', {}, x.notified ? `Push an ${x.notified} ${x.notified === 1 ? 'Gerät' : 'Geräte'} zugestellt` : 'kein Push zugestellt'))))
+      : h('p', { class: 'empty' }, 'Keine Schussmeldungen.'));
 
   const byZone = {};
   for (const o of active) (byZone[`${o.zone_name}|${o.community_name}`] ??= []).push(o);
@@ -667,6 +788,7 @@ async function viewOutings() {
       h('button', { type: 'button', class: 'ghost', onclick: () => { state.exportOutings = !state.exportOutings; render(); } }, state.exportOutings ? 'Export schließen' : 'Excel-Export Ausgänge')),
     state.exportOutings ? exportPanel({ id: 'outings', title: 'Excel-Export Ausgänge', groups: outingExportGroups(), sheet: 'Ausgänge', file: 'Ausgaenge',
       load: async (from, to) => (await api(`/outings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).outings }) : null,
+    pushInfo,
     h('div', { class: 'card' },
       h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Jetzt unterwegs'), h('span', { class: 'spacer' }),
         h('span', { class: 'badge ' + (active.length ? 'active' : 'inactive') }, `${active.length} ${active.length === 1 ? 'Person' : 'Personen'}`),
@@ -681,6 +803,7 @@ async function viewOutings() {
             h('a', { href: `#/spezialist/${o.user_id}`, class: 'namelink' }, `${o.first_name} ${o.last_name}`),
             h('small', {}, `seit ${sinceLabel(o.started_at, now)} · ${fmtDuration(o.started_at, now)} · `, tel(o.phone))))));
       })) : h('p', { class: 'empty' }, 'Derzeit ist niemand bei der Entnahme.')),
+    shotsCard,
     h('div', { class: 'card tablewrap' },
       h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Tagesübersicht'), dateInput, userSelect, h('span', { class: 'spacer' }),
         h('span', { class: 'tag' }, `${day.length} Entnahmen · ${fmtDuration(0, totalMin * 60000)} gesamt`)),
@@ -1269,6 +1392,8 @@ async function viewKillForm(killId) {
 }
 
 /* ---------- Start ---------- */
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { /* ohne Push weiter */ });
 
 (async () => {
   try { state.me = (await api('/me')).user; } catch { state.me = null; }

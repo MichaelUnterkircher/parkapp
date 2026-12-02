@@ -33,6 +33,12 @@ Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/T
 - Entnahmespezialisten sehen die Schusszeit des Tages; Ranger sehen sie je Gebiet unter „Entnahmen“.
 - Nicht beendete Entnahmen werden am Ende der Schusszeit **automatisch beendet** (Cron alle 10 Min. + bei jedem Aufruf) und als „automatisch beendet“ markiert. Ein neuer Start ist danach erst ab 0:00 Uhr des nächsten Tages möglich.
 
+## Schuss melden und Push-Benachrichtigungen
+
+- **Entnahmespezialist:** während einer laufenden Entnahme Knopf **🎯 Schuss melden** → Hinweisfenster („Diese Meldung ersetzt nicht den Anruf beim Ranger …“) → **OK** → Name, Zone, Uhrzeit und GPS-Standort gehen als Push-Nachricht an alle aktiven Ranger des Gebiets. Danach werden die Telefonnummern der Ranger zum direkten Anrufen angezeigt. Höchstens eine Meldung pro Minute.
+- **Ranger/Admin:** auf „Entnahmen“ **Push auf diesem Gerät aktivieren** (je Handy/PC einmal; iPhone nur in der installierten App) und **Test senden**. Ein Tipp auf die Nachricht öffnet den Standort in Google Maps. Darunter die Liste **Schussmeldungen** des Tages mit Karte und Anruf-Knopf.
+- Technik: Web-Push (VAPID, aes128gcm) direkt im Worker (`src/push.js`), Schlüssel werden beim ersten Aufruf erzeugt und in `settings` gespeichert; Service Worker `public/sw.js`.
+
 ## Abschüsse (Rotwild)
 
 - **Ranger / Admin:** Seite „Abschüsse“ → **+ Abschuss eintragen**. Erfasst werden:

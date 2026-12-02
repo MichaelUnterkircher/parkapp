@@ -265,3 +265,19 @@ p.shootline { font-size: .9rem; color: var(--muted); margin: -.3rem 0 .7rem; }
 /* iPhone: Inhalt nicht unter die Statusleiste schieben */
 header.top { padding-top: max(.6rem, env(safe-area-inset-top)); }
 .auth aside { padding-top: max(2rem, env(safe-area-inset-top)); }
+
+/* Push & Schuss melden */
+dialog.modal { border: 0; border-radius: 14px; padding: 1.2rem 1.3rem; max-width: min(440px, 92vw); box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+dialog.modal::backdrop { background: rgba(20, 30, 24, .55); }
+dialog.modal h2 { margin-top: 0; }
+dialog.modal .actions { justify-content: flex-end; margin-top: 1rem; }
+dialog.modal .actions button { min-width: 6rem; padding: .6rem 1rem; }
+.warnbox { background: #fdf1dc; border-left: 4px solid var(--amber); padding: .6rem .75rem; border-radius: 6px; }
+button.bigbtn.shotbtn { background: var(--amber); border-color: var(--amber); color: #fff; margin-top: 1rem; }
+button.bigbtn.shotbtn:hover { background: #8a580e; }
+.callrow { margin-top: .5rem; display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; }
+.pushcard { padding: .7rem 1rem; }
+ul.shotlist { list-style: none; padding: 0; margin: 0; }
+ul.shotlist li { padding: .55rem 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: .3rem .5rem; align-items: center; }
+ul.shotlist li:first-child { border-top: 0; }
+ul.shotlist li small { flex-basis: 100%; color: var(--muted); }

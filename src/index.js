@@ -1,6 +1,7 @@
 // Parkapp – Cloudflare Worker (API) + statische Oberfläche aus /public
 // Rollen: admin, ranger, specialist (Entnahmespezialist)
 import { shootingWindow, romeParts, romeToday } from './sun.js';
+import { generateVapid, sendPush } from './push.js';
 
 const PBKDF2_ITERATIONS = 100000; // Maximum, das Workers für PBKDF2 erlaubt
 const SESSION_DAYS = 14;
@@ -1094,4 +1095,119 @@ route('PUT', '/api/settings/shooting', { roles: ADMIN }, async ({ env, body }) =
   }
   await env.DB.batch(stmts);
   return json({ ok: true });
+});
+
+/* ---------- Push-Benachrichtigungen ---------- */
+
+async function getVapid(env) {
+  const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'vapid'").first();
+  if (r) return JSON.parse(r.value);
+  const v = await generateVapid(); // wird einmalig im Worker erzeugt und nie ausgegeben (nur der öffentliche Teil)
+  await env.DB.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('vapid', ?)").bind(JSON.stringify(v)).run();
+  return JSON.parse((await env.DB.prepare("SELECT value FROM settings WHERE key = 'vapid'").first()).value);
+}
+
+// An alle Abos der angegebenen Benutzer senden; ungültige Abos werden gelöscht. Liefert Anzahl Zustellungen.
+async function pushToUsers(env, url, userIds, payload) {
+  if (!userIds.length) return 0;
+  const { results: subs } = await env.DB.prepare(
+    `SELECT * FROM push_subscriptions WHERE user_id IN (${userIds.map(() => '?').join(',')})`
+  ).bind(...userIds).all();
+  if (!subs.length) return 0;
+  const vapid = await getVapid(env);
+  const res = await Promise.allSettled(subs.map((s) => sendPush(s, payload, vapid, url.origin)));
+  const gone = [];
+  let ok = 0;
+  res.forEach((r, i) => {
+    if (r.status === 'fulfilled' && r.value >= 200 && r.value < 300) ok++;
+    else if (r.status === 'fulfilled' && (r.value === 404 || r.value === 410)) gone.push(subs[i].id);
+    else console.error('Push fehlgeschlagen', subs[i].endpoint.slice(0, 60), r.status === 'fulfilled' ? r.value : r.reason);
+  });
+  if (gone.length) await env.DB.prepare(`DELETE FROM push_subscriptions WHERE id IN (${gone.map(() => '?').join(',')})`).bind(...gone).run();
+  return ok;
+}
+
+route('GET', '/api/push/key', { roles: ALL }, async ({ env }) => json({ publicKey: (await getVapid(env)).publicKey }));
+
+route('POST', '/api/push/subscribe', { roles: STAFF }, async ({ env, user, body, request }) => {
+  const endpoint = text(body.endpoint, 'Endpoint', { max: 1000 });
+  if (!/^https:\/\//.test(endpoint)) fail(400, 'Ungültiges Push-Abo');
+  const p256dh = text(body.keys?.p256dh, 'Schlüssel', { max: 200 });
+  const auth = text(body.keys?.auth, 'Schlüssel', { max: 100 });
+  await env.DB.prepare(
+    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent`
+  ).bind(user.id, endpoint, p256dh, auth, (request.headers.get('user-agent') || '').slice(0, 200)).run();
+  return json({ ok: true });
+});
+
+route('POST', '/api/push/unsubscribe', { roles: STAFF }, async ({ env, user, body }) => {
+  await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').bind(user.id, String(body.endpoint || '')).run();
+  return json({ ok: true });
+});
+
+route('POST', '/api/push/status', { roles: STAFF }, async ({ env, user, body }) => {
+  const r = await env.DB.prepare('SELECT 1 FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').bind(user.id, String(body.endpoint || '')).first();
+  const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').bind(user.id).first();
+  return json({ subscribed: !!r, devices: n.n });
+});
+
+route('POST', '/api/push/test', { roles: STAFF }, async ({ env, user, url }) => {
+  const sent = await pushToUsers(env, url, [user.id], {
+    title: 'Parkapp – Test', body: 'Push-Benachrichtigungen funktionieren auf diesem Gerät.', url: '/#/entnahmen', tag: 'test',
+  });
+  if (!sent) fail(400, 'Keine Benachrichtigung zugestellt – bitte Push auf diesem Gerät neu aktivieren.');
+  return json({ sent });
+});
+
+/* ---------- Schuss melden ---------- */
+
+route('POST', '/api/shots', { roles: ['specialist'] }, async ({ env, user, body, url }) => {
+  await closeExpired(env);
+  const active = await activeOuting(env, user.id);
+  if (!active) fail(400, 'Eine Schussmeldung ist nur während einer laufenden Entnahme möglich.');
+  const last = await env.DB.prepare('SELECT created_at FROM shot_reports WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').bind(user.id).first();
+  if (last && Date.now() - Date.parse(last.created_at) < 60000) fail(429, 'Du hast gerade eben schon einen Schuss gemeldet.');
+  let lat = null, lng = null, acc = null;
+  if (body.lat != null && body.lng != null) {
+    lat = Number(body.lat); lng = Number(body.lng); acc = body.accuracy == null ? null : Math.round(Number(body.accuracy));
+    if (!(Math.abs(lat) <= 90) || !(Math.abs(lng) <= 180)) { lat = lng = acc = null; }
+  }
+  const now = new Date().toISOString();
+  const ins = await env.DB.prepare(
+    'INSERT INTO shot_reports (user_id, outing_id, zone_id, lat, lng, accuracy, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).bind(user.id, active.id, active.zone_id, lat, lng, acc, now).run();
+
+  // Zuständige Ranger: aktive Ranger des Gebiets der Zone
+  const { results: rangers } = await env.DB.prepare(
+    `SELECT u.id, u.first_name, u.last_name, u.phone FROM users u JOIN ranger_areas ra ON ra.user_id = u.id
+     WHERE u.role = 'ranger' AND u.status = 'active' AND ra.area_id = ? ORDER BY u.last_name`
+  ).bind(active.area_id).all();
+  const t = romeParts(new Date(now));
+  const time = `${String(t.hour).padStart(2, '0')}:${String(t.minute).padStart(2, '0')}`;
+  const where = lat != null ? `Standort: ${lat.toFixed(5)}, ${lng.toFixed(5)}${acc ? ` (±${acc} m)` : ''}` : 'Standort nicht verfügbar';
+  const sent = await pushToUsers(env, url, rangers.map((r) => r.id), {
+    title: `Schuss gemeldet – ${user.first_name} ${user.last_name}`,
+    body: `${active.zone_name} (${active.community_name}) · ${time} Uhr\n${where}`,
+    url: lat != null ? `https://www.google.com/maps?q=${lat},${lng}` : '/#/entnahmen',
+    tag: `shot-${ins.meta.last_row_id}`,
+  });
+  await env.DB.prepare('UPDATE shot_reports SET notified = ? WHERE id = ?').bind(sent, ins.meta.last_row_id).run();
+  return json({ ok: true, sent, rangers: rangers.map((r) => ({ name: `${r.first_name} ${r.last_name}`, phone: r.phone })) }, 201);
+});
+
+// Schussmeldungen für Ranger/Admin (Zeitraum, eigenes Gebiet)
+route('GET', '/api/shots', { roles: STAFF }, async ({ env, user, url }) => {
+  const from = new Date(url.searchParams.get('from') || '');
+  const to = new Date(url.searchParams.get('to') || '');
+  if (isNaN(from) || isNaN(to) || to <= from) fail(400, 'Ungültiger Zeitraum');
+  const args = [from.toISOString(), to.toISOString()];
+  const sql = `SELECT s.id, s.lat, s.lng, s.accuracy, s.created_at, s.notified, u.id AS user_id, u.first_name, u.last_name, u.phone,
+         z.name AS zone_name, cm.name AS community_name, a.id AS area_id, a.name AS area_name
+    FROM shot_reports s JOIN users u ON u.id = s.user_id
+    LEFT JOIN zones z ON z.id = s.zone_id LEFT JOIN communities cm ON cm.id = z.community_id
+    LEFT JOIN circles ci ON ci.id = cm.circle_id LEFT JOIN areas a ON a.id = ci.area_id
+    WHERE s.created_at >= ? AND s.created_at < ?` + scopeFilter(user, args) + ' ORDER BY s.created_at DESC';
+  const { results } = await env.DB.prepare(sql).bind(...args).all();
+  return json({ shots: results });
 });
