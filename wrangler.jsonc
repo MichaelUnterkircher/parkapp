@@ -17,5 +17,7 @@
       "migrations_dir": "migrations"
     }
   ],
+  // alle 10 Minuten offene Entnahmen nach Ende der Schusszeit beenden
+  "triggers": { "crons": ["*/10 * * * *"] },
   "observability": { "enabled": true }
 }

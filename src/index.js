@@ -1,5 +1,6 @@
 // Parkapp – Cloudflare Worker (API) + statische Oberfläche aus /public
 // Rollen: admin, ranger, specialist (Entnahmespezialist)
+import { shootingWindow, romeParts, romeToday } from './sun.js';
 
 const PBKDF2_ITERATIONS = 100000; // Maximum, das Workers für PBKDF2 erlaubt
 const SESSION_DAYS = 14;
@@ -18,6 +19,10 @@ export default {
       console.error(e);
       return json({ error: 'Interner Fehler' }, 500);
     }
+  },
+  // Zeitgesteuert (siehe wrangler.jsonc): offene Entnahmen nach Ende der Schusszeit beenden
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(closeExpired(env));
   },
 };
 
@@ -525,7 +530,7 @@ route('POST', '/api/specialists/:id/status', { roles: STAFF }, async ({ env, use
 /* ---------- Entnahmen (Start / Ende, Live- und Tagesübersicht) ---------- */
 
 const OUTING_SELECT = `
-  SELECT o.id, o.started_at, o.ended_at,
+  SELECT o.id, o.started_at, o.ended_at, o.auto_ended,
          u.id AS user_id, u.first_name, u.last_name, u.phone, u.username, u.email,
          z.id AS zone_id, z.name AS zone_name,
          cm.name AS community_name, ci.name AS circle_name, a.id AS area_id, a.name AS area_name
@@ -551,8 +556,10 @@ route('GET', '/api/outings/current', { roles: ['specialist'] }, async ({ env, us
   const { results: zones } = await env.DB.prepare(
     'SELECT id, name FROM zones WHERE community_id = ? ORDER BY name'
   ).bind(user.community_id).all();
+  await closeExpired(env);
   const lock = await zoneLock(env, user);
   return json({
+    shooting: await userWindow(env, user),
     ban: banInfo(user),
     stats: await outingStats(env, user.id),
     active: await activeOuting(env, user.id),
@@ -562,6 +569,10 @@ route('GET', '/api/outings/current', { roles: ['specialist'] }, async ({ env, us
 });
 
 route('POST', '/api/outings/start', { roles: ['specialist'] }, async ({ env, user, body }) => {
+  await closeExpired(env);
+  const win = await userWindow(env, user);
+  if (win && Date.now() >= Date.parse(win.end_at))
+    fail(403, `Die Schusszeit ist heute um ${win.end} Uhr zu Ende gegangen. Ab 0:00 Uhr kannst du wieder eine Entnahme starten.`);
   const ban = banInfo(user);
   if (ban) fail(403, ban.permanent ? 'Du bist gesperrt und kannst keine Entnahme starten.'
     : `Du bist noch ${ban.days} ${ban.days === 1 ? 'Tag' : 'Tage'} gesperrt (wieder ab ${ban.free_from.split('-').reverse().join('.')}).`);
@@ -589,11 +600,17 @@ route('POST', '/api/outings/end', { roles: ['specialist'] }, async ({ env, user 
 
 // Ranger/Admin: wer ist gerade unterwegs
 route('GET', '/api/outings/active', { roles: STAFF }, async ({ env, user }) => {
+  await closeExpired(env);
   const args = [];
   const sql = OUTING_SELECT + ' WHERE o.ended_at IS NULL' + scopeFilter(user, args) +
     ' ORDER BY a.name, z.name, o.started_at';
   const { results } = await env.DB.prepare(sql).bind(...args).all();
-  return json({ outings: results, now: new Date().toISOString() });
+  const cfg = await shootCfg(env);
+  let areas = (await env.DB.prepare('SELECT id, name, sun_offset FROM areas ORDER BY name').all()).results;
+  if (user.role === 'ranger') { const mine = await rangerAreaIds(env, user.id); areas = areas.filter((a) => mine.includes(a.id)); }
+  const today = romeToday();
+  const windows = areas.map((a) => ({ area: a.name, ...shootingWindow(today, a.sun_offset, cfg.startBefore, cfg.endOffset) }));
+  return json({ outings: results, now: new Date().toISOString(), windows });
 });
 
 // Ranger/Admin: alle Entnahmen, die einen Zeitraum berühren (Tagesübersicht)
@@ -601,6 +618,7 @@ route('GET', '/api/outings', { roles: STAFF }, async ({ env, user, url }) => {
   const from = new Date(url.searchParams.get('from') || '');
   const to = new Date(url.searchParams.get('to') || '');
   if (isNaN(from) || isNaN(to) || to <= from || to - from > 800 * 864e5) fail(400, 'Ungültiger Zeitraum');
+  await closeExpired(env);
   const args = [to.toISOString(), from.toISOString()];
   const sql = OUTING_SELECT + ' WHERE o.started_at < ? AND (o.ended_at IS NULL OR o.ended_at >= ?)' +
     scopeFilter(user, args) + ' ORDER BY o.started_at';
@@ -1008,4 +1026,72 @@ route('PUT', '/api/settings/biometrics', { roles: ADMIN }, async ({ env, body })
 route('DELETE', '/api/settings/biometrics', { roles: ADMIN }, async ({ env }) => {
   await env.DB.prepare("DELETE FROM settings WHERE key = 'biometrics'").run();
   return json({ biometrics: BIOMETRICS });
+});
+
+/* ---------- Schusszeit ---------- */
+
+async function shootCfg(env) {
+  const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('shoot_start_before', 'shoot_end_offset')").all();
+  const m = Object.fromEntries(results.map((r) => [r.key, Number(r.value)]));
+  return { startBefore: m.shoot_start_before ?? 60, endOffset: m.shoot_end_offset ?? -60 };
+}
+
+// Schusszeit heute für das Gebiet des Entnahmespezialisten
+async function userWindow(env, user) {
+  const a = await env.DB.prepare(
+    `SELECT a.sun_offset FROM communities cm JOIN circles ci ON ci.id = cm.circle_id JOIN areas a ON a.id = ci.area_id WHERE cm.id = ?`
+  ).bind(user.community_id).first();
+  if (!a) return null;
+  const cfg = await shootCfg(env);
+  return shootingWindow(romeToday(), a.sun_offset, cfg.startBefore, cfg.endOffset);
+}
+
+// Offene Entnahmen, deren Schusszeit (am Tag des Beginns) vorbei ist, automatisch beenden
+async function closeExpired(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT o.id, o.started_at, a.sun_offset FROM outings o
+     JOIN zones z ON z.id = o.zone_id JOIN communities cm ON cm.id = z.community_id
+     JOIN circles ci ON ci.id = cm.circle_id JOIN areas a ON a.id = ci.area_id
+     WHERE o.ended_at IS NULL`
+  ).all();
+  if (!results.length) return 0;
+  const cfg = await shootCfg(env);
+  const now = Date.now();
+  const stmts = [];
+  for (const o of results) {
+    const w = shootingWindow(romeParts(new Date(o.started_at)).date, o.sun_offset, cfg.startBefore, cfg.endOffset);
+    if (Date.parse(w.end_at) <= now) {
+      const end = Date.parse(w.end_at) > Date.parse(o.started_at) ? w.end_at : o.started_at;
+      stmts.push(env.DB.prepare('UPDATE outings SET ended_at = ?, auto_ended = 1 WHERE id = ? AND ended_at IS NULL').bind(end, o.id));
+    }
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+  return stmts.length;
+}
+
+route('GET', '/api/settings/shooting', { roles: STAFF }, async ({ env }) => {
+  const cfg = await shootCfg(env);
+  const { results: areas } = await env.DB.prepare('SELECT id, name, sun_offset FROM areas ORDER BY name').all();
+  const today = romeToday();
+  return json({
+    start_before: cfg.startBefore, end_offset: cfg.endOffset,
+    areas: areas.map((a) => ({ ...a, today: shootingWindow(today, a.sun_offset, cfg.startBefore, cfg.endOffset) })),
+  });
+});
+
+route('PUT', '/api/settings/shooting', { roles: ADMIN }, async ({ env, body }) => {
+  const sb = Number(body.start_before), eo = Number(body.end_offset);
+  if (!Number.isInteger(sb) || sb < 0 || sb > 240) fail(400, 'Beginn: bitte 0 bis 240 Minuten');
+  if (!Number.isInteger(eo) || eo < -240 || eo > 240) fail(400, 'Ende: bitte −240 bis +240 Minuten');
+  const stmts = [
+    env.DB.prepare("INSERT INTO settings (key, value) VALUES ('shoot_start_before', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(sb)),
+    env.DB.prepare("INSERT INTO settings (key, value) VALUES ('shoot_end_offset', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(eo)),
+  ];
+  for (const a of body.areas || []) {
+    const off = Number(a.sun_offset);
+    if (!Number.isInteger(off) || off < -60 || off > 60) fail(400, 'Korrektur: bitte −60 bis +60 Minuten');
+    stmts.push(env.DB.prepare('UPDATE areas SET sun_offset = ? WHERE id = ?').bind(off, id(a.id, 'Gebiet')));
+  }
+  await env.DB.batch(stmts);
+  return json({ ok: true });
 });

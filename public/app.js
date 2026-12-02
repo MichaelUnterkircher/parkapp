@@ -521,7 +521,12 @@ const sameDay = (a, b) => new Date(a).toLocaleDateString('de-DE', { timeZone: TZ
 const sinceLabel = (iso, now) => (sameDay(iso, now) ? fmtTime(iso) : fmtDateTime(iso));
 
 async function viewOuting() {
-  const { active, zones, lock, stats, ban } = await api('/outings/current');
+  const { active, zones, lock, stats, ban, shooting } = await api('/outings/current');
+  const shootingOver = shooting && Date.now() >= new Date(shooting.end_at).getTime();
+  const shootCard = shooting ? h('div', { class: 'card shootcard' + (shootingOver ? ' over' : '') },
+    h('div', { class: 'tag' }, 'Schusszeit heute'),
+    h('div', { class: 'shoot-big' }, `${shooting.start} – ${shooting.end} Uhr`),
+    h('small', {}, `Sonnenaufgang ${shooting.sunrise} · Sonnenuntergang ${shooting.sunset}`)) : null;
   const box = h('div', { class: 'msg', role: 'status' });
   const act = async (fn) => {
     try { await fn(); state.choosingZone = false; render(); } catch (e) { showMsg(box, e.message); }
@@ -533,6 +538,7 @@ async function viewOuting() {
       h('div', { class: 'tag' }, 'Entnahme läuft'),
       h('div', { class: 'zone-big' }, active.zone_name),
       h('p', { class: 'lead' }, `seit ${sinceLabel(active.started_at, now)} Uhr · ${fmtDuration(active.started_at, now)}`),
+      shooting ? h('p', { class: 'autoend' }, `Wird um ${shooting.end} Uhr (Ende der Schusszeit) automatisch beendet.`) : null,
       h('button', { class: 'bigbtn danger', onclick: () => confirm('Entnahme jetzt beenden?') && act(() => api('/outings/end', { method: 'POST', body: {} })) }, 'Entnahme beenden'));
     state.timer = setInterval(render, 60000);
   } else if (ban) {
@@ -540,6 +546,10 @@ async function viewOuting() {
       h('div', { class: 'ban-title' }, ban.permanent ? 'Du bist gesperrt' : `Gesperrt noch für ${ban.days} ${ban.days === 1 ? 'Tag' : 'Tage'}`),
       h('p', {}, ban.permanent ? 'Du kannst derzeit keine Entnahme starten. Bitte wende dich an deinen Ranger.'
         : `Du kannst ab ${ymdDe(ban.free_from)} wieder eine Entnahme starten.`));
+  } else if (shootingOver) {
+    body = h('div', { class: 'card outing over' },
+      h('div', { class: 'ban-title', style: 'color:var(--ink)' }, 'Schusszeit vorbei'),
+      h('p', {}, `Die Schusszeit ist heute um ${shooting.end} Uhr zu Ende gegangen. Ab 0:00 Uhr kannst du wieder eine Entnahme starten.`));
   } else if (state.choosingZone) {
     body = h('div', { class: 'card outing' },
       h('h2', {}, 'In welcher Zone bist du unterwegs?'),
@@ -554,6 +564,7 @@ async function viewOuting() {
     body = h('div', { class: 'card outing' },
       h('button', { class: 'bigbtn', onclick: () => { state.choosingZone = true; render(); } }, 'Entnahme starten'));
   }
+  if (!active && !state.choosingZone) state.timer = setInterval(render, 60000);
   await killConfig();
   const { kills } = await api('/kills/mine');
   const myKills = h('div', { class: 'card' }, h('h2', {}, `Meine Abschüsse (${kills.length})`),
@@ -563,7 +574,7 @@ async function viewOuting() {
       h('small', {}, `${k.shots} ${k.shots === 1 ? 'Schuss' : 'Schüsse'}${k.distance_m ? ' · ' + k.distance_m + ' m' : ''}`),
       biometricsText(k.animal_class, k.biometrics) !== '–' ? h('small', {}, biometricsText(k.animal_class, k.biometrics)) : null)))
       : h('p', { class: 'empty' }, 'Noch keine Abschüsse eingetragen.'));
-  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body, myKills, statsCard(stats, 'Meine Entnahmen'));
+  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body, shootCard, myKills, statsCard(stats, 'Meine Entnahmen'));
 }
 
 const mins = (m) => fmtDuration(0, m * 60000);
@@ -614,7 +625,7 @@ async function viewSpecialistDetail(id) {
           h('td', {}, new Date(o.started_at).toLocaleDateString('de-DE', { timeZone: TZ, weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' })),
           h('td', {}, o.zone_name, h('small', {}, o.community_name)),
           h('td', {}, fmtTime(o.started_at)),
-          h('td', {}, o.ended_at ? sinceLabel(o.ended_at, o.started_at) : h('span', { class: 'badge active' }, 'unterwegs')),
+          h('td', {}, o.ended_at ? [sinceLabel(o.ended_at, o.started_at), o.auto_ended ? h('small', { class: 'warn' }, 'automatisch beendet') : null] : h('span', { class: 'badge active' }, 'unterwegs')),
           h('td', {}, fmtDuration(o.started_at, o.ended_at || now))))))
         : h('p', { class: 'empty' }, 'Noch keine Entnahmen.')));
 }
@@ -632,7 +643,7 @@ const todayStr = () => new Date().toLocaleDateString('sv-SE');
 async function viewOutings() {
   state.day ??= todayStr();
   const { from, to } = localDayRange(state.day);
-  let [{ outings: active, now }, { outings: day }] = await Promise.all([
+  let [{ outings: active, now, windows }, { outings: day }] = await Promise.all([
     api('/outings/active'),
     api(`/outings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
   ]);
@@ -660,6 +671,8 @@ async function viewOutings() {
       h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Jetzt unterwegs'), h('span', { class: 'spacer' }),
         h('span', { class: 'badge ' + (active.length ? 'active' : 'inactive') }, `${active.length} ${active.length === 1 ? 'Person' : 'Personen'}`),
         h('span', { class: 'tag' }, `Stand ${fmtTime(now)}`)),
+      windows?.length ? h('p', { class: 'shootline' }, 'Schusszeit heute: ', windows.map((w, i) => [i ? ' · ' : '',
+        h('b', {}, `${w.area} ${w.start}–${w.end}`)])) : null,
       active.length ? h('div', { class: 'zonegrid' }, Object.entries(byZone).map(([key, list]) => {
         const [zone, comm] = key.split('|');
         return h('div', { class: 'zonecard' },
@@ -677,7 +690,7 @@ async function viewOutings() {
           h('td', {}, h('a', { href: `#/spezialist/${o.user_id}`, class: 'namelink' }, `${o.first_name} ${o.last_name}`), h('small', {}, tel(o.phone))),
           h('td', {}, o.zone_name, h('small', {}, `${o.community_name} · ${o.circle_name}`)),
           h('td', {}, sinceLabel(o.started_at, from)),
-          h('td', {}, o.ended_at ? sinceLabel(o.ended_at, from) : h('span', { class: 'badge active' }, 'unterwegs')),
+          h('td', {}, o.ended_at ? [sinceLabel(o.ended_at, from), o.auto_ended ? h('small', { class: 'warn' }, 'automatisch beendet') : null] : h('span', { class: 'badge active' }, 'unterwegs')),
           h('td', {}, fmtDuration(o.started_at, o.ended_at || now))))))
         : h('p', { class: 'empty' }, 'An diesem Tag gab es keine Entnahmen.')));
 }
@@ -735,7 +748,39 @@ async function viewSettings() {
         field('Fehlabschuss – erhöhter Preis je kg (€)', h('input', { name: 'wrong', inputmode: 'decimal', value: num(prices.wrong) })),
         field('Mehrwertsteuersatz (%)', h('input', { name: 'vat', inputmode: 'decimal', value: num(prices.vat), placeholder: 'z.B. 10' })),
         h('button', { type: 'submit' }, 'Speichern'))),
+    await shootingCard(),
     await bioEditorCard());
+}
+
+async function shootingCard() {
+  const cfg = await api('/settings/shooting');
+  const box = h('div', { class: 'msg', role: 'status' });
+  const sb = h('input', { type: 'number', min: 0, max: 240, value: cfg.start_before, style: 'width:6rem' });
+  const eo = h('input', { type: 'number', min: 0, max: 240, value: Math.abs(cfg.end_offset), style: 'width:6rem' });
+  const dir = h('select', {}, h('option', { value: '-1' }, 'vor'), h('option', { value: '1' }, 'nach'));
+  dir.value = cfg.end_offset < 0 ? '-1' : '1';
+  const offs = cfg.areas.map((a) => ({ a, input: h('input', { type: 'number', min: -60, max: 60, value: a.sun_offset, style: 'width:5rem' }) }));
+  return h('div', { class: 'card' },
+    h('h2', {}, 'Schusszeit'),
+    h('p', { class: 'lead', style: 'margin-top:0' }, 'Grundlage sind Sonnenauf- und -untergang für Bozen aus dem Sonne-Mond-Kalender 2026 der Südtiroler Jägerzeitung (01.04.2026–31.01.2027; danach berechnet). Entnahmen, die bis zum Ende der Schusszeit nicht beendet wurden, beendet die App automatisch; danach ist ein neuer Start erst ab 0:00 Uhr des nächsten Tages möglich.'),
+    h('div', { class: 'shootform' },
+      h('label', {}, 'Beginn: ', sb, ' Minuten vor Sonnenaufgang'),
+      h('label', {}, 'Ende: ', eo, ' Minuten ', dir, ' Sonnenuntergang')),
+    h('table', { class: 'bioedit', style: 'margin-top:.8rem' },
+      h('thead', {}, h('tr', {}, ['Gebiet', 'Korrektur zu Bozen (Min.)', 'Heute: Sonnenaufgang / -untergang', 'Schusszeit heute'].map((t) => h('th', {}, t)))),
+      h('tbody', {}, offs.map(({ a, input }) => h('tr', {}, h('td', {}, a.name), h('td', {}, input),
+        h('td', {}, `${a.today.sunrise} / ${a.today.sunset}`), h('td', {}, h('b', {}, `${a.today.start} – ${a.today.end}`)))))),
+    h('small', { class: 'hint' }, 'Korrekturwerte laut Kalender: Reschen +3, Stilfser Joch +4, Schlanders +2, Meran +1, Sterzing ±0, Bruneck −2.'),
+    box,
+    h('button', { type: 'button', style: 'margin-top:.6rem', onclick: async () => {
+      try {
+        await api('/settings/shooting', { method: 'PUT', body: {
+          start_before: parseInt(sb.value, 10), end_offset: parseInt(eo.value, 10) * Number(dir.value),
+          areas: offs.map(({ a, input }) => ({ id: a.id, sun_offset: parseInt(input.value || '0', 10) })),
+        } });
+        render();
+      } catch (e) { showMsg(box, e.message); }
+    } }, 'Speichern'));
 }
 
 /* ---------- Excel-Export ---------- */
@@ -857,7 +902,7 @@ function outingExportGroups() {
       { key: 'ende', label: 'Ende', type: 'datetime', get: (o) => xlSerial(o.ended_at) },
       { key: 'dauer_min', label: 'Dauer (Minuten)', type: 'num', get: durMin },
       { key: 'dauer', label: 'Dauer (h:mm)', get: (o) => { const m = durMin(o); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; } },
-      { key: 'status', label: 'Status', get: (o) => (o.ended_at ? 'beendet' : 'unterwegs') },
+      { key: 'status', label: 'Status', get: (o) => (!o.ended_at ? 'unterwegs' : o.auto_ended ? 'automatisch beendet' : 'beendet') },
     ] },
     { label: 'Person', cols: [
       { key: 'vorname', label: 'Vorname', get: (o) => o.first_name },

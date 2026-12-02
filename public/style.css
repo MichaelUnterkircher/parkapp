@@ -244,3 +244,15 @@ button.chip.wrong.on b { color: var(--red); }
 th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 th.sortable:hover, th.sortable.active { color: var(--green-2); }
 th.sortable .arrow { font-size: .75rem; opacity: .7; }
+
+/* Schusszeit */
+.shootcard { text-align: center; padding: .8rem 1rem; }
+.shootcard .shoot-big { font-size: 1.35rem; font-weight: 700; color: var(--green); margin: .2rem 0; }
+.shootcard small { color: var(--muted); }
+.shootcard.over .shoot-big { color: var(--muted); text-decoration: line-through; }
+.outing.over { background: #f1f0ec; }
+p.autoend { font-size: .88rem; color: var(--amber); margin: .3rem 0 0; }
+p.shootline { font-size: .9rem; color: var(--muted); margin: -.3rem 0 .7rem; }
+.shootform { display: grid; gap: .5rem; }
+.shootform label { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+.shootform input, .shootform select { padding: .35rem .5rem; }
