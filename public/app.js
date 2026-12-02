@@ -298,6 +298,7 @@ async function viewStructure() {
           h('div', { style: 'flex:1' }, h('div', { class: 'tag' }, 'Entnahmekreis'), h('strong', {}, c.name)),
           h('button', { class: 'small ghost', onclick: () => rename('circles', c, 'Entnahmekreis') }, 'Umbenennen'),
           h('button', { class: 'small danger', onclick: () => remove('circles', c, 'Entnahmekreis') }, 'Löschen')),
+        zoneRuleControl(c),
         c.communities.map((cm) => h('div', { class: 'comm' },
           h('div', { class: 'head' },
             h('div', { style: 'flex:1' }, h('div', { class: 'tag' }, 'Entnahmegemeinde'),
@@ -330,10 +331,35 @@ async function viewMyArea() {
       h('div', { class: 'tag' }, 'Gebiet'), h('h2', {}, a.name),
       a.circles.map((c) => h('div', { class: 'circle' },
         h('div', { class: 'tag' }, 'Entnahmekreis'), h('strong', {}, c.name),
+        isSpec ? null : zoneRuleControl(c),
         c.communities.map((cm) => h('div', { class: 'comm' + (isSpec && cm.id === state.me.community?.id ? ' mine' : '') },
           h('strong', {}, cm.name), ' ',
           isSpec ? null : h('span', { class: 'count' }, `${cm.specialists_active} aktiv${cm.specialists_pending ? ' · ' + cm.specialists_pending + ' wartend' : ''}`),
           h('ul', { class: 'comms' }, cm.zones.map((z) => h('li', { style: 'padding-right:.8rem' }, h('span', { class: 'tag' }, 'Zone'), z.name))))))))));
+}
+
+const ZONE_RULES = {
+  day: ['Zone kann nicht gewechselt werden', 'Entnahmespezialist kann nur eine Zone am Tag wählen.'],
+  halfday: ['Zu Mittag wechseln', 'Entnahmespezialist kann am Vormittag eine andere Zone wählen als am Nachmittag.'],
+  free: ['Beliebig wechseln', 'Entnahmespezialist kann die Zonen beliebig oft am Tag wechseln.'],
+};
+
+function zoneRuleControl(c) {
+  const current = c.zone_rule || 'free';
+  const choose = async (key) => {
+    const [label, desc] = ZONE_RULES[key];
+    if (!confirm(`Entnahmekreis „${c.name}“\n\n${label}:\n${desc}\n\nEinstellung übernehmen?`)) {
+      render(); // Auswahl zurücksetzen
+      return;
+    }
+    try { await api(`/circles/${c.id}/zone-rule`, { method: 'PUT', body: { zone_rule: key } }); render(); }
+    catch (e) { alert(e.message); render(); }
+  };
+  return h('form', { class: 'rulebox', onsubmit: (e) => e.preventDefault() },
+    h('div', { class: 'tag' }, 'Zonenwechsel'),
+    h('div', { class: 'rules' }, Object.entries(ZONE_RULES).map(([key, [label, desc]]) => h('label', { title: desc },
+      h('input', { type: 'radio', name: 'rule', value: key, checked: current === key, onchange: () => choose(key) }), label))),
+    h('small', {}, ZONE_RULES[current][1]));
 }
 
 /* ---------- Ranger ---------- */
@@ -472,7 +498,7 @@ const sameDay = (a, b) => new Date(a).toLocaleDateString('de-DE', { timeZone: TZ
 const sinceLabel = (iso, now) => (sameDay(iso, now) ? fmtTime(iso) : fmtDateTime(iso));
 
 async function viewOuting() {
-  const { active, zones } = await api('/outings/current');
+  const { active, zones, lock } = await api('/outings/current');
   const box = h('div', { class: 'msg', role: 'status' });
   const act = async (fn) => {
     try { await fn(); state.choosingZone = false; render(); } catch (e) { showMsg(box, e.message); }
@@ -490,7 +516,10 @@ async function viewOuting() {
     body = h('div', { class: 'card outing' },
       h('h2', {}, 'In welcher Zone bist du unterwegs?'),
       zones.length
-        ? h('div', { class: 'zonebtns' }, zones.map((z) => h('button', { class: 'bigbtn', onclick: () => act(() => api('/outings/start', { method: 'POST', body: { zone_id: z.id } })) }, z.name)))
+        ? h('div', {},
+          lock.zoneId ? h('p', { class: 'msg ok' }, `Du kannst ${lock.period} nur in der Zone „${lock.zoneName}“ unterwegs sein.`)
+            : lock.rule !== 'free' ? h('p', { class: 'lead' }, lock.rule === 'day' ? 'Hinweis: Die gewählte Zone gilt für den ganzen Tag.' : 'Hinweis: Die gewählte Zone gilt bis Mittag bzw. für den ganzen Nachmittag.') : null,
+          h('div', { class: 'zonebtns' }, zones.map((z) => h('button', { class: 'bigbtn', disabled: !z.allowed, onclick: () => act(() => api('/outings/start', { method: 'POST', body: { zone_id: z.id } })) }, z.name))))
         : h('p', { class: 'empty' }, 'Für deine Entnahmegemeinde sind noch keine Zonen angelegt. Bitte wende dich an deinen Ranger.'),
       h('button', { class: 'ghost', style: 'margin-top:.8rem', onclick: () => { state.choosingZone = false; render(); } }, 'Abbrechen'));
   } else {

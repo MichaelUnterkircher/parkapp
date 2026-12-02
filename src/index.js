@@ -193,7 +193,7 @@ async function rangerAreaIds(env, userId) {
 async function loadStructure(env, areaIds = null) {
   const [areas, circles, communities, counts, zones] = await env.DB.batch([
     env.DB.prepare('SELECT id, name FROM areas ORDER BY name'),
-    env.DB.prepare('SELECT id, area_id, name FROM circles ORDER BY name'),
+    env.DB.prepare('SELECT id, area_id, name, zone_rule FROM circles ORDER BY name'),
     env.DB.prepare('SELECT id, circle_id, name FROM communities ORDER BY name'),
     env.DB.prepare(`SELECT community_id, status, COUNT(*) AS n FROM users
                     WHERE role = 'specialist' GROUP BY community_id, status`),
@@ -548,13 +548,20 @@ route('GET', '/api/outings/current', { roles: ['specialist'] }, async ({ env, us
   const { results: zones } = await env.DB.prepare(
     'SELECT id, name FROM zones WHERE community_id = ? ORDER BY name'
   ).bind(user.community_id).all();
-  return json({ active: await activeOuting(env, user.id), zones });
+  const lock = await zoneLock(env, user);
+  return json({
+    active: await activeOuting(env, user.id),
+    rule: lock.rule, lock,
+    zones: zones.map((z) => ({ ...z, allowed: !lock.zoneId || lock.zoneId === z.id })),
+  });
 });
 
 route('POST', '/api/outings/start', { roles: ['specialist'] }, async ({ env, user, body }) => {
   const zoneId = id(body.zone_id, 'Zone');
   const zone = await env.DB.prepare('SELECT id FROM zones WHERE id = ? AND community_id = ?').bind(zoneId, user.community_id).first();
   if (!zone) fail(400, 'Diese Zone gehört nicht zu deiner Entnahmegemeinde');
+  const lock = await zoneLock(env, user);
+  if (lock.zoneId && lock.zoneId !== zoneId) fail(409, `Du kannst ${lock.period} nur in der Zone „${lock.zoneName}“ unterwegs sein.`);
   try {
     await env.DB.prepare('INSERT INTO outings (user_id, zone_id, started_at) VALUES (?, ?, ?)')
       .bind(user.id, zoneId, new Date().toISOString()).run();
@@ -591,4 +598,47 @@ route('GET', '/api/outings', { roles: STAFF }, async ({ env, user, url }) => {
     scopeFilter(user, args) + ' ORDER BY o.started_at';
   const { results } = await env.DB.prepare(sql).bind(...args).all();
   return json({ outings: results, now: new Date().toISOString() });
+});
+
+/* ---------- Regel für den Zonenwechsel ---------- */
+
+const TZ = 'Europe/Rome';
+const ZONE_RULES = ['day', 'halfday', 'free'];
+const localFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
+function localParts(d) {
+  const p = Object.fromEntries(localFmt.formatToParts(d).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
+}
+
+// Welche Zone ist für den Entnahmespezialisten gerade festgelegt (oder keine)?
+async function zoneLock(env, user) {
+  const c = await env.DB.prepare(
+    'SELECT ci.zone_rule FROM communities cm JOIN circles ci ON ci.id = cm.circle_id WHERE cm.id = ?'
+  ).bind(user.community_id).first();
+  const rule = c?.zone_rule || 'free';
+  const now = localParts(new Date());
+  const period = rule === 'day' ? 'heute' : now.hour < 12 ? 'heute Vormittag' : 'heute Nachmittag';
+  if (rule === 'free') return { rule, period, zoneId: null, zoneName: null };
+  const since = new Date(Date.now() - 36 * 3600e3).toISOString();
+  const { results } = await env.DB.prepare(
+    `SELECT o.zone_id, o.started_at, z.name FROM outings o JOIN zones z ON z.id = o.zone_id
+     WHERE o.user_id = ? AND o.started_at >= ? ORDER BY o.started_at`
+  ).bind(user.id, since).all();
+  const half = (h) => (h < 12 ? 'am' : 'pm');
+  const first = results.find((o) => {
+    const p = localParts(new Date(o.started_at));
+    return p.date === now.date && (rule === 'day' || half(p.hour) === half(now.hour));
+  });
+  return { rule, period, zoneId: first?.zone_id ?? null, zoneName: first?.name ?? null };
+}
+
+// Ranger (eigenes Gebiet) oder Admin stellt die Regel pro Entnahmekreis ein
+route('PUT', '/api/circles/:id/zone-rule', { roles: STAFF }, async ({ env, user, body, params }) => {
+  if (!ZONE_RULES.includes(body.zone_rule)) fail(400, 'Ungültige Einstellung');
+  const c = await env.DB.prepare('SELECT id, area_id FROM circles WHERE id = ?').bind(params.id).first();
+  if (!c) fail(404, 'Entnahmekreis nicht gefunden');
+  if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(c.area_id))
+    fail(403, 'Dieser Entnahmekreis liegt nicht in Ihrem Zuständigkeitsbereich');
+  await env.DB.prepare('UPDATE circles SET zone_rule = ? WHERE id = ?').bind(body.zone_rule, params.id).run();
+  return json({ ok: true });
 });

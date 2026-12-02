@@ -158,3 +158,9 @@ button.bigbtn.danger:hover { background: #8c2f22; }
 .zonecard li { padding: .3rem 0; border-top: 1px solid var(--line); }
 .zonecard li small { display: block; color: var(--muted); font-size: .82rem; }
 .toolbar input[type=date] { padding: .3rem .5rem; }
+
+.rulebox { margin: .5rem 0 .2rem; padding: .5rem .7rem; background: var(--green-soft); border-radius: 8px; }
+.rulebox .rules { display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; margin: .3rem 0; }
+.rulebox label { display: flex; gap: .35rem; align-items: center; font-size: .92rem; cursor: pointer; }
+.rulebox small { color: var(--muted); font-size: .82rem; }
+button.bigbtn:disabled { background: #c9d1cb; border-color: #c9d1cb; color: #6b746e; opacity: 1; }
