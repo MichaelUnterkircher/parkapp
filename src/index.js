@@ -668,3 +668,16 @@ async function outingStats(env, userId) {
     zones: Object.values(zones).map((z) => ({ ...z, minutes: Math.round(z.minutes) })).sort((a, b) => b.count - a.count || b.minutes - a.minutes),
   };
 }
+
+/* ---------- Detailansicht eines Entnahmespezialisten (Ranger / Admin) ---------- */
+
+route('GET', '/api/specialists/:id', { roles: STAFF }, async ({ env, user, params }) => {
+  const s = await env.DB.prepare(SPECIALIST_SELECT + ' AND u.id = ?').bind(params.id).first();
+  if (!s) fail(404, 'Entnahmespezialist nicht gefunden');
+  if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(s.area_id))
+    fail(403, 'Dieser Entnahmespezialist liegt nicht in Ihrem Zuständigkeitsbereich');
+  const extra = await env.DB.prepare('SELECT username, updated_at FROM users WHERE id = ?').bind(params.id).first();
+  const { results: outings } = await env.DB.prepare(OUTING_SELECT + ' WHERE o.user_id = ? ORDER BY o.started_at DESC')
+    .bind(params.id).all();
+  return json({ specialist: { ...s, ...extra }, stats: await outingStats(env, s.id), outings, now: new Date().toISOString() });
+});

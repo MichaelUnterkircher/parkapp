@@ -170,3 +170,7 @@ button.bigbtn:disabled { background: #c9d1cb; border-color: #c9d1cb; color: #6b7
 .stats b { display: block; font-size: 1.45rem; color: var(--green); }
 .stats span { font-size: .85rem; color: var(--muted); }
 table.statstable td:not(:first-child), table.statstable th:not(:first-child) { text-align: right; white-space: nowrap; }
+
+a.namelink { color: var(--ink); font-weight: 600; text-decoration: none; border-bottom: 1px dotted var(--muted); }
+a.namelink:hover { color: var(--green-2); border-bottom-color: var(--green-2); }
+.toolbar select { padding: .3rem .5rem; }

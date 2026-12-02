@@ -2,7 +2,7 @@
 // Parkapp – Oberfläche (ohne Framework)
 
 const $app = document.getElementById('app');
-const state = { me: null, editRanger: null, specFilter: 'pending', choosingZone: false, day: null, timer: null };
+const state = { me: null, editRanger: null, specFilter: '', specSearch: '', dayUser: '', choosingZone: false, day: null, timer: null };
 
 const ROLE = { admin: 'Admin', ranger: 'Ranger', specialist: 'Entnahmespezialist' };
 const STATUS = { pending: 'Wartet auf Freischaltung', active: 'Aktiv', rejected: 'Abgelehnt', inactive: 'Deaktiviert' };
@@ -113,6 +113,14 @@ async function render() {
   }
   if (state.me.must_change_password) return mount(appLayout('', viewPassword(true)));
   const allowed = NAV[state.me.role].map(([r]) => r);
+  const detail = /^spezialist\/(\d+)$/.exec(route);
+  if (detail && allowed.includes('spezialisten')) {
+    const placeholder = h('p', { class: 'loading' }, 'Lade …');
+    mount(appLayout('spezialisten', placeholder));
+    try { placeholder.replaceWith(await viewSpecialistDetail(Number(detail[1]))); }
+    catch (err) { placeholder.replaceWith(h('div', { class: 'msg err' }, err.message)); }
+    return;
+  }
   const r = allowed.includes(route) ? route : allowed[0];
   if (r !== route) { history.replaceState(null, '', '#/' + r); }
   const views = { gebiete: viewStructure, ranger: viewRangers, spezialisten: viewSpecialists, gebiet: viewMyArea, konto: viewAccount, entnahme: viewOuting, entnahmen: viewOutings };
@@ -452,7 +460,11 @@ async function viewRangers() {
 
 async function viewSpecialists() {
   const q = state.specFilter ? `?status=${state.specFilter}` : '';
-  const { specialists } = await api('/specialists' + q);
+  const { specialists: all } = await api('/specialists' + q);
+  const needle = state.specSearch.trim().toLowerCase();
+  const specialists = needle ? all.filter((s) => [fullName(s), s.email, s.phone, s.community_name, s.username].join(' ').toLowerCase().includes(needle)) : all;
+  const search = h('input', { type: 'search', placeholder: 'Name, E-Mail, Telefon, Gemeinde …', value: state.specSearch, style: 'min-width:220px',
+    oninput: (e) => { state.specSearch = e.target.value; clearTimeout(state.searchT); state.searchT = setTimeout(async () => { await render(); const el = document.querySelector('input[type=search]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 250); } });
   const setStatus = async (s, status, question) => {
     if (question && !confirm(question)) return;
     try { await api(`/specialists/${s.id}/status`, { method: 'POST', body: { status } }); render(); } catch (e) { alert(e.message); }
@@ -465,12 +477,12 @@ async function viewSpecialists() {
   return h('div', {},
     h('h1', {}, 'Entnahmespezialisten'),
     state.me.role === 'ranger' ? h('p', { class: 'lead' }, 'Angezeigt werden die Entnahmespezialisten in deinem Zuständigkeitsbereich.') : null,
-    h('div', { class: 'toolbar' }, h('span', {}, 'Anzeigen:'), filter, h('span', { class: 'spacer' }), h('span', { class: 'tag' }, `${specialists.length} Einträge`)),
+    h('div', { class: 'toolbar' }, search, h('span', {}, 'Status:'), filter, h('span', { class: 'spacer' }), h('span', { class: 'tag' }, `${specialists.length} Einträge`)),
     h('div', { class: 'card tablewrap' },
       specialists.length ? h('table', {},
         h('thead', {}, h('tr', {}, ['Name', 'Kontakt', 'Geburtsdatum', 'Entnahmegemeinde', 'Status', ''].map((t) => h('th', {}, t)))),
         h('tbody', {}, specialists.map((s) => h('tr', {},
-          h('td', {}, fullName(s), h('small', {}, 'registriert ' + fmtDate(s.created_at))),
+          h('td', {}, h('a', { href: `#/spezialist/${s.id}`, class: 'namelink' }, fullName(s)), h('small', {}, 'registriert ' + fmtDate(s.created_at))),
           h('td', {}, h('a', { href: 'mailto:' + s.email }, s.email), h('small', {}, h('a', { href: 'tel:' + s.phone.replace(/[^+0-9]/g, '') }, s.phone))),
           h('td', {}, fmtDate(s.birth_date)),
           h('td', {}, s.community_name, h('small', {}, `${s.circle_name} · ${s.area_name}`)),
@@ -526,9 +538,13 @@ async function viewOuting() {
     body = h('div', { class: 'card outing' },
       h('button', { class: 'bigbtn', onclick: () => { state.choosingZone = true; render(); } }, 'Entnahme starten'));
   }
-  const mins = (m) => fmtDuration(0, m * 60000);
-  const statsCard = h('div', { class: 'card' },
-    h('h2', {}, 'Meine Entnahmen'),
+  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body, statsCard(stats, 'Meine Entnahmen'));
+}
+
+const mins = (m) => fmtDuration(0, m * 60000);
+function statsCard(stats, title) {
+  return h('div', { class: 'card' },
+    h('h2', {}, title),
     h('div', { class: 'stats' },
       h('div', {}, h('b', {}, String(stats.count)), h('span', {}, stats.count === 1 ? 'Teilnahme' : 'Teilnahmen')),
       h('div', {}, h('b', {}, mins(stats.minutes)), h('span', {}, 'unterwegs gesamt'))),
@@ -539,7 +555,39 @@ async function viewOuting() {
         h('td', {}, String(z.count)),
         h('td', {}, mins(z.minutes))))))
       : h('p', { class: 'empty' }, 'Noch keine Entnahmen.'));
-  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body, statsCard);
+}
+
+/* ---------- Detail Entnahmespezialist (Ranger / Admin) ---------- */
+
+async function viewSpecialistDetail(id) {
+  const { specialist: s, stats, outings, now } = await api(`/specialists/${id}`);
+  const facts = [
+    ['E-Mail', h('a', { href: 'mailto:' + s.email }, s.email)],
+    ['Telefon', h('a', { href: 'tel:' + (s.phone || '').replace(/[^+0-9]/g, '') }, s.phone || '–')],
+    ['Geburtsdatum', fmtDate(s.birth_date)],
+    ['Entnahmegemeinde', `${s.community_name} (${s.circle_name}, ${s.area_name})`],
+    s.username && ['Benutzername', s.username],
+    ['Registriert', fmtDate(s.created_at)],
+    ['Status', h('span', { class: 'badge ' + s.status }, STATUS[s.status])],
+  ].filter(Boolean);
+  return h('div', {},
+    h('p', {}, h('a', { href: '#/spezialisten' }, '← Alle Entnahmespezialisten')),
+    h('h1', {}, fullName(s)),
+    h('div', { class: 'grid2' },
+      h('div', { class: 'card' }, h('h2', {}, 'Persönliche Daten'),
+        h('dl', { class: 'facts' }, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))),
+      statsCard(stats, 'Entnahmen gesamt')),
+    h('div', { class: 'card tablewrap' },
+      h('h2', {}, `Alle Entnahmen (${outings.length})`),
+      outings.length ? h('table', {},
+        h('thead', {}, h('tr', {}, ['Datum', 'Zone', 'Beginn', 'Ende', 'Dauer'].map((t) => h('th', {}, t)))),
+        h('tbody', {}, outings.map((o) => h('tr', {},
+          h('td', {}, new Date(o.started_at).toLocaleDateString('de-DE', { timeZone: TZ, weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' })),
+          h('td', {}, o.zone_name, h('small', {}, o.community_name)),
+          h('td', {}, fmtTime(o.started_at)),
+          h('td', {}, o.ended_at ? sinceLabel(o.ended_at, o.started_at) : h('span', { class: 'badge active' }, 'unterwegs')),
+          h('td', {}, fmtDuration(o.started_at, o.ended_at || now))))))
+        : h('p', { class: 'empty' }, 'Noch keine Entnahmen.')));
 }
 
 /* ---------- Entnahmen (Ranger / Admin) ---------- */
@@ -555,7 +603,7 @@ const todayStr = () => new Date().toLocaleDateString('sv-SE');
 async function viewOutings() {
   state.day ??= todayStr();
   const { from, to } = localDayRange(state.day);
-  const [{ outings: active, now }, { outings: day }] = await Promise.all([
+  let [{ outings: active, now }, { outings: day }] = await Promise.all([
     api('/outings/active'),
     api(`/outings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
   ]);
@@ -566,6 +614,12 @@ async function viewOutings() {
   const tel = (p) => (p ? h('a', { href: 'tel:' + p.replace(/[^+0-9]/g, '') }, p) : '–');
 
   const dateInput = h('input', { type: 'date', value: state.day, max: todayStr(), onchange: (e) => { state.day = e.target.value || todayStr(); render(); } });
+  const people = [...new Map(day.map((o) => [o.user_id, `${o.last_name} ${o.first_name}`])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  if (state.dayUser && !people.some(([uid]) => String(uid) === state.dayUser)) state.dayUser = '';
+  const userSelect = h('select', { onchange: (e) => { state.dayUser = e.target.value; render(); } },
+    h('option', { value: '' }, 'Alle Personen'), people.map(([uid, n]) => h('option', { value: uid }, n)));
+  userSelect.value = state.dayUser;
+  day = state.dayUser ? day.filter((o) => String(o.user_id) === state.dayUser) : day;
   const totalMin = day.reduce((s, o) => s + (new Date(o.ended_at || now) - new Date(o.started_at)) / 60000, 0);
 
   return h('div', {},
@@ -579,16 +633,16 @@ async function viewOutings() {
         return h('div', { class: 'zonecard' },
           h('div', { class: 'tag' }, comm), h('strong', {}, zone),
           h('ul', {}, list.map((o) => h('li', {},
-            h('span', {}, `${o.first_name} ${o.last_name}`),
+            h('a', { href: `#/spezialist/${o.user_id}`, class: 'namelink' }, `${o.first_name} ${o.last_name}`),
             h('small', {}, `seit ${sinceLabel(o.started_at, now)} · ${fmtDuration(o.started_at, now)} · `, tel(o.phone))))));
       })) : h('p', { class: 'empty' }, 'Derzeit ist niemand bei der Entnahme.')),
     h('div', { class: 'card tablewrap' },
-      h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Tagesübersicht'), dateInput, h('span', { class: 'spacer' }),
+      h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Tagesübersicht'), dateInput, userSelect, h('span', { class: 'spacer' }),
         h('span', { class: 'tag' }, `${day.length} Entnahmen · ${fmtDuration(0, totalMin * 60000)} gesamt`)),
       day.length ? h('table', {},
         h('thead', {}, h('tr', {}, ['Name', 'Zone', 'Beginn', 'Ende', 'Dauer'].map((t) => h('th', {}, t)))),
         h('tbody', {}, day.map((o) => h('tr', {},
-          h('td', {}, `${o.first_name} ${o.last_name}`, h('small', {}, tel(o.phone))),
+          h('td', {}, h('a', { href: `#/spezialist/${o.user_id}`, class: 'namelink' }, `${o.first_name} ${o.last_name}`), h('small', {}, tel(o.phone))),
           h('td', {}, o.zone_name, h('small', {}, `${o.community_name} · ${o.circle_name}`)),
           h('td', {}, sinceLabel(o.started_at, from)),
           h('td', {}, o.ended_at ? sinceLabel(o.ended_at, from) : h('span', { class: 'badge active' }, 'unterwegs')),

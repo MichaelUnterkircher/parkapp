@@ -18,6 +18,7 @@ Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/T
 - **Entnahmespezialist:** Startseite „Entnahme“ → **Entnahme starten** → Zone wählen → **Entnahme beenden**. Gespeichert werden Zone, Beginn und Ende.
   Darunter steht „Meine Entnahmen“: Anzahl der Teilnahmen, Gesamtzeit und Aufschlüsselung nach Zonen.
 - **Ranger / Admin:** Seite „Entnahmen“ mit **Jetzt unterwegs** (nach Zonen, aktualisiert sich jede Minute) und **Tagesübersicht** für jeden beliebigen Tag (wer, welche Zone, Beginn, Ende, Dauer). Ranger sehen nur ihr Gebiet.
+- **Detailseite pro Entnahmespezialist** (Ranger / Admin, Klick auf den Namen): persönliche Daten, Anzahl, Gesamtzeit, Zeit pro Zone und alle Entnahmen mit Datum, Zone, Beginn, Ende, Dauer. Die Liste „Entnahmespezialisten“ hat eine Suche (Name, E-Mail, Telefon, Gemeinde), die Tagesübersicht einen Filter nach Person.
 - **Zonenwechsel pro Entnahmekreis** (Ranger unter „Mein Gebiet“, Admin unter „Gebiete“, mit Bestätigungsfenster):
   - *Zone kann nicht gewechselt werden* – eine Zone pro Tag, Wechsel erst am nächsten Tag
   - *Zu Mittag wechseln* – Vormittag (bis 12:00) und Nachmittag je eine eigene Zone
