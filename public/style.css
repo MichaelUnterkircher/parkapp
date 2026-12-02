@@ -359,3 +359,9 @@ ul.outlist li:last-child { border-bottom: 0; }
   .card:has(> .foldlist) { background: transparent; border: 0; padding: 0; }
   dl.facts { grid-template-columns: minmax(7.5rem, max-content) 1fr; }
 }
+/* Standort aus der Schussmeldung im Abschuss-Formular */
+.shotloc { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin: .3rem 0 .6rem; padding: .55rem .7rem; border-radius: 10px; border: 1px solid var(--line, #d9d6cc); font-weight: 400; }
+.shotloc.on { background: #e7f1e6; border-color: #9cc39a; }
+.shotloc.off { background: #f6f1ea; color: var(--muted, #777); }
+.shotloc.off > div:first-child { text-decoration: line-through; }
+.shotloc .actions { margin: 0; }

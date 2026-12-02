@@ -763,8 +763,10 @@ const KILL_SELECT = `
   SELECT k.*, z.name AS zone_name, cm.id AS community_id, cm.name AS community_name, ci.id AS circle_id, ci.name AS circle_name,
          a.id AS area_id, a.name AS area_name,
          s.first_name AS shooter_first, s.last_name AS shooter_last, s.username AS shooter_username,
-         r.first_name AS recorder_first, r.last_name AS recorder_last
+         r.first_name AS recorder_first, r.last_name AS recorder_last,
+         (sr.lat IS NOT NULL AND k.lat = sr.lat AND k.lng = sr.lng) AS loc_from_shot
   FROM kills k
+  LEFT JOIN shot_reports sr ON sr.id = k.shot_report_id
   JOIN zones z ON z.id = k.zone_id
   JOIN communities cm ON cm.id = z.community_id
   JOIN circles ci ON ci.id = cm.circle_id
@@ -772,7 +774,7 @@ const KILL_SELECT = `
   JOIN users s ON s.id = k.shooter_id
   JOIN users r ON r.id = k.recorded_by`;
 
-const parseKill = (k) => k && ({ ...k, companions: normCompanions(JSON.parse(k.companions || '{}')), biometrics: JSON.parse(k.biometrics || '{}'), in_outing: !!k.in_outing, wrong_kill: !!k.wrong_kill });
+const parseKill = (k) => k && ({ ...k, companions: normCompanions(JSON.parse(k.companions || '{}')), biometrics: JSON.parse(k.biometrics || '{}'), in_outing: !!k.in_outing, wrong_kill: !!k.wrong_kill, loc_from_shot: !!k.loc_from_shot });
 
 async function zoneInScope(env, user, zoneId) {
   const z = await env.DB.prepare(
@@ -829,44 +831,47 @@ async function readKill(env, user, body) {
     fail(400, 'Der Schütze gehört nicht zur Gemeinde dieser Zone und war laut Protokoll nicht dort unterwegs');
   const shots = Number(body.shots);
   if (!Number.isInteger(shots) || shots < 1 || shots > 30) fail(400, 'Anzahl der Schüsse ist ungültig');
-  let distance = null;
-  if (body.distance_m !== '' && body.distance_m != null) {
-    distance = Number(body.distance_m);
-    if (!Number.isInteger(distance) || distance < 1 || distance > 1000) fail(400, 'Distanz ist ungültig (1–1000 m)');
-  }
+  if (body.distance_m === '' || body.distance_m == null) fail(400, 'Bitte die Distanz des Schusses eintragen');
+  const distance = Number(body.distance_m);
+  if (!Number.isInteger(distance) || distance < 1 || distance > 1000) fail(400, 'Distanz ist ungültig (1–1000 m)');
   const companions = {};
   for (const k of COMPANION_KEYS) {
     const n = Number(body.companions?.[k] || 0);
     if (!Number.isInteger(n) || n < 0 || n > 200) fail(400, 'Begleitung ist ungültig');
     if (n) companions[k] = n;
   }
+  if (!Object.keys(companions).length && body.no_companions !== true)
+    fail(400, 'Bitte die Begleitung des Stücks erfassen oder „Ohne Begleitung“ ankreuzen');
   const biometrics = {};
   for (const [key, label, unit, max] of (await getBiometrics(env))[animal_class]) {
     const v = body.biometrics?.[key];
-    if (v === '' || v == null) continue;
     if (unit === 'bool') { biometrics[key] = !!v; continue; }
+    if (v === '' || v == null) fail(400, `Bitte „${label}“ eintragen`);
     const n = Number(String(v).replace(',', '.'));
     if (!isFinite(n) || n < 0 || n > max) fail(400, `${label} ist ungültig`);
     biometrics[key] = n;
   }
-  let shotReportId = null;
+  let shotReportId = null, shotLoc = null;
   if (body.shot_report_id) {
     shotReportId = id(body.shot_report_id, 'Schussmeldung');
     const sr = await env.DB.prepare(
-      `SELECT s.id, ci.area_id FROM shot_reports s LEFT JOIN zones z ON z.id = s.zone_id LEFT JOIN communities cm ON cm.id = z.community_id
+      `SELECT s.id, s.lat, s.lng, ci.area_id FROM shot_reports s LEFT JOIN zones z ON z.id = s.zone_id LEFT JOIN communities cm ON cm.id = z.community_id
        LEFT JOIN circles ci ON ci.id = cm.circle_id WHERE s.id = ?`
     ).bind(shotReportId).first();
     if (!sr) fail(400, 'Schussmeldung existiert nicht');
     if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(sr.area_id)) fail(403, 'Schussmeldung liegt nicht in Ihrem Gebiet');
+    if (sr.lat != null) shotLoc = sr;
   }
+  // Standort: entweder der vom Schützen mit der Schussmeldung gesendete (Ort = freiwillige Notiz) oder selbst eingetragen (Ort Pflicht)
+  const useShotLoc = body.use_shot_location === true && !!shotLoc;
   const wrong = !!body.wrong_kill;
   const price = calcPrice(await getPrices(env), animal_class, wrong, biometrics.gewicht);
-  const lat = body.lat == null || body.lat === '' ? null : Number(body.lat);
-  const lng = body.lng == null || body.lng === '' ? null : Number(body.lng);
+  const lat = useShotLoc ? shotLoc.lat : body.lat == null || body.lat === '' ? null : Number(body.lat);
+  const lng = useShotLoc ? shotLoc.lng : body.lng == null || body.lng === '' ? null : Number(body.lng);
   if ((lat != null && !(Math.abs(lat) <= 90)) || (lng != null && !(Math.abs(lng) <= 180))) fail(400, 'Koordinaten sind ungültig');
   return {
     animal_class, shot_at: shotAt.toISOString(), zone_id: zone.id, shooter_id: shooterId, in_outing: inOuting ? 1 : 0,
-    location: text(body.location, 'Ort', { max: 200 }), lat, lng, shots, distance_m: distance,
+    location: useShotLoc ? String(body.location ?? '').trim().slice(0, 200) : text(body.location, 'Ort', { max: 200 }), lat, lng, shots, distance_m: distance,
     companions: JSON.stringify(companions), biometrics: JSON.stringify(biometrics),
     shot_report_id: shotReportId,
     wrong_kill: wrong ? 1 : 0, price_per_kg: price.per_kg, vat_percent: price.vat, price_net: price.net, price_gross: price.gross,
