@@ -1240,6 +1240,20 @@ route('GET', '/api/shots', { roles: STAFF }, async ({ env, user, url }) => {
   return json({ shots: results });
 });
 
+// Schussmeldung entfernen (Ranger: eigenes Gebiet, Admin: alle) – nicht, solange ein Abschuss damit verknüpft ist
+route('DELETE', '/api/shots/:id', { roles: STAFF }, async ({ env, user, params }) => {
+  const x = await env.DB.prepare(
+    `SELECT s.id, ci.area_id, (SELECT k.id FROM kills k WHERE k.shot_report_id = s.id) AS kill_id
+     FROM shot_reports s LEFT JOIN zones z ON z.id = s.zone_id LEFT JOIN communities cm ON cm.id = z.community_id
+     LEFT JOIN circles ci ON ci.id = cm.circle_id WHERE s.id = ?`
+  ).bind(params.id).first();
+  if (!x) fail(404, 'Schussmeldung nicht gefunden');
+  if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(x.area_id)) fail(403, 'Keine Berechtigung');
+  if (x.kill_id) fail(409, 'Diese Schussmeldung ist mit einem Abschuss verknüpft. Bitte zuerst im Abschuss die Verknüpfung lösen.');
+  await env.DB.prepare('DELETE FROM shot_reports WHERE id = ?').bind(params.id).run();
+  return json({ ok: true });
+});
+
 route('GET', '/api/shots/:id', { roles: STAFF }, async ({ env, user, params }) => {
   const x = await env.DB.prepare(
     `SELECT s.id, s.lat, s.lng, s.accuracy, s.created_at, s.zone_id, u.id AS user_id, u.first_name, u.last_name,
