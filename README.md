@@ -32,10 +32,20 @@ Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/T
   - Datum und Uhrzeit, Zone (nur im eigenen Gebiet), Ort (Text, optional GPS über „Standort übernehmen“)
   - **Schütze:** Vorschlag aus dem Entnahme-Protokoll (wer zu dieser Zeit ±30 min in der Zone unterwegs war). Ist dort niemand eingetragen, kann jeder Entnahmespezialist der Gemeinde zugewiesen werden; der Abschuss wird dann als „ohne Entnahme-Eintrag“ markiert.
   - Abgegebene Schüsse (Zähler ab 1), Distanz in m
-  - Begleitung des Stücks: Raster mit Zähler je Klasse
+  - Begleitung des Stücks: Raster mit Zähler je Klasse (T-Hirsch, Tier, Schmaltier, J-Hirsch, Kalb – Kälber ohne Unterscheidung)
+  - **Fehlabschuss** (Häkchen): wird in der Liste rot markiert und mit dem erhöhten Preis berechnet
+  - **Preis**: wird aus „Gewicht aufgebrochen“ × Preis je kg + MwSt berechnet und beim Speichern festgehalten
   - Körpermaße je nach Stück: alle – Gewicht aufgebrochen (kg), Hinterfußlänge (cm), Unterkieferlänge (mm); T-Hirsch zusätzlich Enden links/rechts, Stangenlänge links/rechts, Auslage; J-Hirsch Spießlänge links/rechts; Tier „laktierend“. Die Liste steht in `src/index.js` (`BIOMETRICS`) und lässt sich leicht anpassen.
 - Liste je Jahr mit Zählern je Klasse; Bearbeiten und Löschen möglich.
 - **Schütze** sieht seine Abschüsse auf der Startseite unter „Meine Abschüsse“; Ranger sehen sie auch auf der Detailseite des Entnahmespezialisten.
+
+## Preise (Admin → Einstellungen)
+
+Preis je kg für **Tier**, je kg für **Kalb, Schmaltier, Spießer (J-Hirsch), T-Hirsch**, erhöhter Preis je kg bei **Fehlabschuss** und **Mehrwertsteuersatz**. Gespeicherte Abschüsse behalten ihren Preis, bis sie bearbeitet werden.
+
+## Sperre für Entnahmespezialisten
+
+Ranger (eigenes Gebiet) oder Admin in der Liste bzw. Detailseite: **Gesperrt** (unbefristet), **Gesperrt für … Tage** oder **Sperre aufheben**. Der Entnahmespezialist sieht einen roten Hinweis („Gesperrt“ bzw. „Gesperrt noch für X Tage“, täglich heruntergezählt) und kann bis zum Ablauf keine Entnahme starten. Anmelden und seine Daten ansehen kann er weiterhin.
 
 ## Betrieb auf Cloudflare
 

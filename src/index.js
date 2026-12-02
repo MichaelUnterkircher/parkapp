@@ -487,7 +487,7 @@ route('POST', '/api/rangers/:id/reset-password', { roles: ADMIN }, async ({ env,
 /* ---------- Entnahmespezialisten (Admin: alle, Ranger: eigener Bereich) ---------- */
 
 const SPECIALIST_SELECT = `
-  SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.birth_date, u.status, u.created_at,
+  SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.birth_date, u.status, u.created_at, u.banned, u.banned_until,
          cm.id AS community_id, cm.name AS community_name, ci.name AS circle_name, a.id AS area_id, a.name AS area_name
   FROM users u
   JOIN communities cm ON cm.id = u.community_id
@@ -553,6 +553,7 @@ route('GET', '/api/outings/current', { roles: ['specialist'] }, async ({ env, us
   ).bind(user.community_id).all();
   const lock = await zoneLock(env, user);
   return json({
+    ban: banInfo(user),
     stats: await outingStats(env, user.id),
     active: await activeOuting(env, user.id),
     rule: lock.rule, lock,
@@ -561,6 +562,8 @@ route('GET', '/api/outings/current', { roles: ['specialist'] }, async ({ env, us
 });
 
 route('POST', '/api/outings/start', { roles: ['specialist'] }, async ({ env, user, body }) => {
+  const ban = banInfo(user);
+  if (ban) fail(403, ban.permanent ? 'Du bist gesperrt und kannst keine Entnahme starten.' : `Du bist noch ${ban.days} ${ban.days === 1 ? 'Tag' : 'Tage'} gesperrt.`);
   const zoneId = id(body.zone_id, 'Zone');
   const zone = await env.DB.prepare('SELECT id FROM zones WHERE id = ? AND community_id = ?').bind(zoneId, user.community_id).first();
   if (!zone) fail(400, 'Diese Zone gehört nicht zu deiner Entnahmegemeinde');
@@ -723,6 +726,17 @@ const BIOMETRICS = {
   kalb_w: BIO_BASE,
 };
 const CLASS_KEYS = KILL_CLASSES.map(([k]) => k);
+// Begleitung: Kälber werden nicht nach Geschlecht unterschieden
+const COMPANION_CLASSES = [['t_hirsch', 'T-Hirsch'], ['tier', 'Tier'], ['schmaltier', 'Schmaltier'], ['j_hirsch', 'J-Hirsch'], ['kalb', 'Kalb']];
+const COMPANION_KEYS = COMPANION_CLASSES.map(([k]) => k);
+function normCompanions(c) {
+  const out = {};
+  for (const [k, n] of Object.entries(c || {})) {
+    const key = k === 'kalb_m' || k === 'kalb_w' ? 'kalb' : k;
+    if (COMPANION_KEYS.includes(key) && n) out[key] = (out[key] || 0) + n;
+  }
+  return out;
+}
 const OUTING_MARGIN_MS = 30 * 60000; // Toleranz für den Schützen-Vorschlag
 
 const KILL_SELECT = `
@@ -738,7 +752,7 @@ const KILL_SELECT = `
   JOIN users s ON s.id = k.shooter_id
   JOIN users r ON r.id = k.recorded_by`;
 
-const parseKill = (k) => k && ({ ...k, companions: JSON.parse(k.companions || '{}'), biometrics: JSON.parse(k.biometrics || '{}'), in_outing: !!k.in_outing });
+const parseKill = (k) => k && ({ ...k, companions: normCompanions(JSON.parse(k.companions || '{}')), biometrics: JSON.parse(k.biometrics || '{}'), in_outing: !!k.in_outing, wrong_kill: !!k.wrong_kill });
 
 async function zoneInScope(env, user, zoneId) {
   const z = await env.DB.prepare(
@@ -759,7 +773,8 @@ async function outingMatch(env, userId, zoneId, atIso) {
   return !!r;
 }
 
-route('GET', '/api/kills/config', { roles: ALL }, async () => json({ classes: KILL_CLASSES, biometrics: BIOMETRICS }));
+route('GET', '/api/kills/config', { roles: ALL }, async ({ env }) =>
+  json({ classes: KILL_CLASSES, companions: COMPANION_CLASSES, biometrics: BIOMETRICS, prices: await getPrices(env) }));
 
 // Schützen-Vorschlag: wer war laut Entnahme-Protokoll zu dieser Zeit in der Zone, plus alle aus der Gemeinde
 route('GET', '/api/kills/shooters', { roles: STAFF }, async ({ env, user, url }) => {
@@ -800,7 +815,7 @@ async function readKill(env, user, body) {
     if (!Number.isInteger(distance) || distance < 1 || distance > 1000) fail(400, 'Distanz ist ungültig (1–1000 m)');
   }
   const companions = {};
-  for (const k of CLASS_KEYS) {
+  for (const k of COMPANION_KEYS) {
     const n = Number(body.companions?.[k] || 0);
     if (!Number.isInteger(n) || n < 0 || n > 200) fail(400, 'Begleitung ist ungültig');
     if (n) companions[k] = n;
@@ -814,6 +829,8 @@ async function readKill(env, user, body) {
     if (!isFinite(n) || n < 0 || n > max) fail(400, `${label} ist ungültig`);
     biometrics[key] = n;
   }
+  const wrong = !!body.wrong_kill;
+  const price = calcPrice(await getPrices(env), animal_class, wrong, biometrics.gewicht);
   const lat = body.lat == null || body.lat === '' ? null : Number(body.lat);
   const lng = body.lng == null || body.lng === '' ? null : Number(body.lng);
   if ((lat != null && !(Math.abs(lat) <= 90)) || (lng != null && !(Math.abs(lng) <= 180))) fail(400, 'Koordinaten sind ungültig');
@@ -821,10 +838,12 @@ async function readKill(env, user, body) {
     animal_class, shot_at: shotAt.toISOString(), zone_id: zone.id, shooter_id: shooterId, in_outing: inOuting ? 1 : 0,
     location: text(body.location, 'Ort', { max: 200 }), lat, lng, shots, distance_m: distance,
     companions: JSON.stringify(companions), biometrics: JSON.stringify(biometrics),
+    wrong_kill: wrong ? 1 : 0, price_per_kg: price.per_kg, vat_percent: price.vat, price_net: price.net, price_gross: price.gross,
   };
 }
 
-const KILL_COLS = ['animal_class', 'shot_at', 'zone_id', 'shooter_id', 'in_outing', 'location', 'lat', 'lng', 'shots', 'distance_m', 'companions', 'biometrics'];
+const KILL_COLS = ['animal_class', 'shot_at', 'zone_id', 'shooter_id', 'in_outing', 'location', 'lat', 'lng', 'shots', 'distance_m', 'companions', 'biometrics',
+  'wrong_kill', 'price_per_kg', 'vat_percent', 'price_net', 'price_gross'];
 
 route('POST', '/api/kills', { roles: STAFF }, async ({ env, user, body }) => {
   const k = await readKill(env, user, body);
@@ -874,4 +893,64 @@ route('GET', '/api/kills', { roles: STAFF }, async ({ env, user, url }) => {
 route('GET', '/api/kills/mine', { roles: ['specialist'] }, async ({ env, user }) => {
   const { results } = await env.DB.prepare(KILL_SELECT + ' WHERE k.shooter_id = ? ORDER BY k.shot_at DESC').bind(user.id).all();
   return json({ kills: results.map(parseKill) });
+});
+
+/* ---------- Preise (Admin) ---------- */
+
+const PRICE_KEYS = { tier: 'price_tier', other: 'price_other', wrong: 'price_wrong', vat: 'vat_percent' };
+
+async function getPrices(env) {
+  const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('price_tier', 'price_other', 'price_wrong', 'vat_percent')").all();
+  const m = Object.fromEntries(results.map((r) => [r.key, Number(r.value)]));
+  return { tier: m.price_tier ?? null, other: m.price_other ?? null, wrong: m.price_wrong ?? null, vat: m.vat_percent ?? null };
+}
+
+const round2 = (n) => Math.round(n * 100) / 100;
+function calcPrice(prices, cls, wrong, kg) {
+  const perKg = wrong ? prices.wrong : cls === 'tier' ? prices.tier : prices.other;
+  if (perKg == null || kg == null || !isFinite(kg)) return { per_kg: perKg ?? null, vat: prices.vat ?? null, net: null, gross: null };
+  const net = round2(kg * perKg);
+  const vat = prices.vat ?? 0;
+  return { per_kg: perKg, vat, net, gross: round2(net * (1 + vat / 100)) };
+}
+
+route('GET', '/api/settings/prices', { roles: STAFF }, async ({ env }) => json({ prices: await getPrices(env) }));
+
+route('PUT', '/api/settings/prices', { roles: ADMIN }, async ({ env, body }) => {
+  const stmts = [];
+  for (const [k, key] of Object.entries(PRICE_KEYS)) {
+    const raw = body[k];
+    if (raw === '' || raw == null) { stmts.push(env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(key)); continue; }
+    const n = Number(String(raw).replace(',', '.'));
+    if (!isFinite(n) || n < 0 || n > (k === 'vat' ? 100 : 10000)) fail(400, 'Ungültiger Wert');
+    stmts.push(env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(key, String(n)));
+  }
+  await env.DB.batch(stmts);
+  return json({ prices: await getPrices(env) });
+});
+
+/* ---------- Sperre ---------- */
+
+function banInfo(u) {
+  if (u.banned) return { permanent: true };
+  if (u.banned_until && Date.parse(u.banned_until) > Date.now()) {
+    return { permanent: false, until: u.banned_until, days: Math.ceil((Date.parse(u.banned_until) - Date.now()) / 864e5) };
+  }
+  return null;
+}
+
+route('POST', '/api/specialists/:id/ban', { roles: STAFF }, async ({ env, user, body, params }) => {
+  const s = await env.DB.prepare(SPECIALIST_SELECT + ' AND u.id = ?').bind(params.id).first();
+  if (!s) fail(404, 'Entnahmespezialist nicht gefunden');
+  if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(s.area_id))
+    fail(403, 'Dieser Entnahmespezialist liegt nicht in Ihrem Zuständigkeitsbereich');
+  let banned = 0, until = null;
+  if (body.mode === 'permanent') banned = 1;
+  else if (body.mode === 'days') {
+    const d = Number(body.days);
+    if (!Number.isInteger(d) || d < 1 || d > 3650) fail(400, 'Bitte eine Anzahl Tage zwischen 1 und 3650 angeben');
+    until = new Date(Date.now() + d * 864e5).toISOString();
+  } else if (body.mode !== 'none') fail(400, 'Ungültige Auswahl');
+  await env.DB.prepare("UPDATE users SET banned = ?, banned_until = ?, updated_at = datetime('now') WHERE id = ?").bind(banned, until, params.id).run();
+  return json({ ok: true });
 });

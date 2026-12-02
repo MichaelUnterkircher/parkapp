@@ -7,7 +7,7 @@ const state = { me: null, editRanger: null, specFilter: '', specSearch: '', dayU
 const ROLE = { admin: 'Admin', ranger: 'Ranger', specialist: 'Entnahmespezialist' };
 const STATUS = { pending: 'Wartet auf Freischaltung', active: 'Aktiv', rejected: 'Abgelehnt', inactive: 'Deaktiviert' };
 const NAV = {
-  admin: [['gebiete', 'Gebiete'], ['entnahmen', 'Entnahmen'], ['abschuesse', 'Abschüsse'], ['ranger', 'Ranger'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
+  admin: [['gebiete', 'Gebiete'], ['entnahmen', 'Entnahmen'], ['abschuesse', 'Abschüsse'], ['ranger', 'Ranger'], ['spezialisten', 'Entnahmespezialisten'], ['einstellungen', 'Einstellungen'], ['konto', 'Mein Konto']],
   ranger: [['entnahmen', 'Entnahmen'], ['abschuesse', 'Abschüsse'], ['gebiet', 'Mein Gebiet'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
   specialist: [['entnahme', 'Entnahme'], ['konto', 'Mein Konto']],
 };
@@ -131,7 +131,7 @@ async function render() {
   }
   const r = allowed.includes(route) ? route : allowed[0];
   if (r !== route) { history.replaceState(null, '', '#/' + r); }
-  const views = { gebiete: viewStructure, ranger: viewRangers, spezialisten: viewSpecialists, gebiet: viewMyArea, konto: viewAccount, entnahme: viewOuting, entnahmen: viewOutings, abschuesse: viewKills };
+  const views = { gebiete: viewStructure, ranger: viewRangers, spezialisten: viewSpecialists, gebiet: viewMyArea, konto: viewAccount, entnahme: viewOuting, entnahmen: viewOutings, abschuesse: viewKills, einstellungen: viewSettings };
   const placeholder = h('p', { class: 'loading' }, 'Lade …');
   mount(appLayout(r, placeholder));
   try { placeholder.replaceWith(await views[r]()); }
@@ -495,14 +495,16 @@ async function viewSpecialists() {
           h('td', {}, h('a', { href: 'mailto:' + s.email }, s.email), h('small', {}, h('a', { href: 'tel:' + s.phone.replace(/[^+0-9]/g, '') }, s.phone))),
           h('td', {}, fmtDate(s.birth_date)),
           h('td', {}, s.community_name, h('small', {}, `${s.circle_name} · ${s.area_name}`)),
-          h('td', {}, h('span', { class: 'badge ' + s.status }, STATUS[s.status])),
+          h('td', {}, h('span', { class: 'badge ' + s.status }, STATUS[s.status]),
+            banState(s) ? h('div', {}, h('span', { class: 'badge wrong' }, banText(banState(s)))) : null),
           h('td', {}, h('div', { class: 'actions' },
             s.status === 'pending' ? [
               h('button', { class: 'small', onclick: () => setStatus(s, 'active') }, 'Freischalten'),
               h('button', { class: 'small danger', onclick: () => setStatus(s, 'rejected', `Registrierung von ${fullName(s)} ablehnen?`) }, 'Ablehnen'),
             ] : null,
             s.status === 'active' ? h('button', { class: 'small danger', onclick: () => setStatus(s, 'inactive', `${fullName(s)} deaktivieren?`) }, 'Deaktivieren') : null,
-            ['rejected', 'inactive'].includes(s.status) ? h('button', { class: 'small ghost', onclick: () => setStatus(s, 'active') }, 'Aktivieren') : null))))))
+            ['rejected', 'inactive'].includes(s.status) ? h('button', { class: 'small ghost', onclick: () => setStatus(s, 'active') }, 'Aktivieren') : null,
+            s.status === 'active' ? banButtons(s) : null))))))
         : h('p', { class: 'empty' }, 'Keine Einträge.')));
 }
 
@@ -519,7 +521,7 @@ const sameDay = (a, b) => new Date(a).toLocaleDateString('de-DE', { timeZone: TZ
 const sinceLabel = (iso, now) => (sameDay(iso, now) ? fmtTime(iso) : fmtDateTime(iso));
 
 async function viewOuting() {
-  const { active, zones, lock, stats } = await api('/outings/current');
+  const { active, zones, lock, stats, ban } = await api('/outings/current');
   const box = h('div', { class: 'msg', role: 'status' });
   const act = async (fn) => {
     try { await fn(); state.choosingZone = false; render(); } catch (e) { showMsg(box, e.message); }
@@ -533,6 +535,11 @@ async function viewOuting() {
       h('p', { class: 'lead' }, `seit ${sinceLabel(active.started_at, now)} Uhr · ${fmtDuration(active.started_at, now)}`),
       h('button', { class: 'bigbtn danger', onclick: () => confirm('Entnahme jetzt beenden?') && act(() => api('/outings/end', { method: 'POST', body: {} })) }, 'Entnahme beenden'));
     state.timer = setInterval(render, 60000);
+  } else if (ban) {
+    body = h('div', { class: 'card outing banned' },
+      h('div', { class: 'ban-title' }, ban.permanent ? 'Du bist gesperrt' : `Gesperrt noch für ${ban.days} ${ban.days === 1 ? 'Tag' : 'Tage'}`),
+      h('p', {}, ban.permanent ? 'Du kannst derzeit keine Entnahme starten. Bitte wende dich an deinen Ranger.'
+        : `Du kannst ab ${fmtDateTime(ban.until)} Uhr wieder eine Entnahme starten.`));
   } else if (state.choosingZone) {
     body = h('div', { class: 'card outing' },
       h('h2', {}, 'In welcher Zone bist du unterwegs?'),
@@ -588,13 +595,15 @@ async function viewSpecialistDetail(id) {
     s.username && ['Benutzername', s.username],
     ['Registriert', fmtDate(s.created_at)],
     ['Status', h('span', { class: 'badge ' + s.status }, STATUS[s.status])],
+    ['Sperre', banState(s) ? h('span', { class: 'badge wrong' }, banText(banState(s))) : 'keine'],
   ].filter(Boolean);
   return h('div', {},
     h('p', {}, h('a', { href: '#/spezialisten' }, '← Alle Entnahmespezialisten')),
     h('h1', {}, fullName(s)),
     h('div', { class: 'grid2' },
       h('div', { class: 'card' }, h('h2', {}, 'Persönliche Daten'),
-        h('dl', { class: 'facts' }, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))),
+        h('dl', { class: 'facts' }, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+        s.status === 'active' ? h('div', { class: 'actions', style: 'margin-top:1rem' }, banButtons(s)) : null),
       statsCard(stats, 'Entnahmen gesamt')),
     h('div', { class: 'card tablewrap' }, h('h2', {}, `Abschüsse (${kills.length})`), killTable(kills, { showShooter: false, editable: true })),
     h('div', { class: 'card tablewrap' },
@@ -670,6 +679,56 @@ async function viewOutings() {
         : h('p', { class: 'empty' }, 'An diesem Tag gab es keine Entnahmen.')));
 }
 
+/* ---------- Sperre ---------- */
+
+function banState(s) {
+  if (s.banned) return { permanent: true };
+  if (s.banned_until && new Date(s.banned_until) > new Date())
+    return { permanent: false, until: s.banned_until, days: Math.ceil((new Date(s.banned_until) - new Date()) / 864e5) };
+  return null;
+}
+const banText = (b) => b.permanent ? 'Gesperrt' : `Gesperrt noch ${b.days} ${b.days === 1 ? 'Tag' : 'Tage'} (bis ${fmtDateTime(b.until)})`;
+function banButtons(s) {
+  const set = async (body, question) => {
+    if (question && !confirm(question)) return;
+    try { await api(`/specialists/${s.id}/ban`, { method: 'POST', body }); render(); } catch (e) { alert(e.message); }
+  };
+  const b = banState(s);
+  return [
+    h('button', { class: 'small danger', onclick: () => set({ mode: 'permanent' }, `${fullName(s)} sperren?\n\nEr/sie kann dann keine Entnahme mehr starten, bis die Sperre aufgehoben wird.`) }, 'Gesperrt'),
+    h('button', { class: 'small danger', onclick: () => {
+      const d = prompt(`${fullName(s)} für wie viele Tage sperren?`, '15');
+      if (d === null) return;
+      const n = parseInt(d, 10);
+      if (!(n >= 1)) return alert('Bitte eine Zahl ab 1 eingeben.');
+      set({ mode: 'days', days: n });
+    } }, 'Gesperrt für … Tage'),
+    b ? h('button', { class: 'small ghost', onclick: () => set({ mode: 'none' }, `Sperre für ${fullName(s)} aufheben?`) }, 'Sperre aufheben') : null,
+  ];
+}
+
+/* ---------- Einstellungen (Admin) ---------- */
+
+async function viewSettings() {
+  const { prices } = await api('/settings/prices');
+  const num = (v) => (v == null ? '' : String(v).replace('.', ','));
+  return h('div', {},
+    h('h1', {}, 'Einstellungen'),
+    h('div', { class: 'card', style: 'max-width:560px' },
+      h('h2', {}, 'Preise für Abschüsse'),
+      h('p', { class: 'lead', style: 'margin-top:0' }, 'Der Preis wird beim Eintragen eines Abschusses aus dem Gewicht (aufgebrochen) berechnet. Bereits gespeicherte Abschüsse behalten ihren Preis, bis sie bearbeitet werden.'),
+      form({}, async (fd, box) => {
+        await api('/settings/prices', { method: 'PUT', body: { tier: val(fd, 'tier'), other: val(fd, 'other'), wrong: val(fd, 'wrong'), vat: val(fd, 'vat') } });
+        KILL_CFG = null;
+        showMsg(box, 'Preise gespeichert.', true);
+      },
+        field('Tier – Preis je kg (€)', h('input', { name: 'tier', inputmode: 'decimal', value: num(prices.tier), placeholder: 'z.B. 4,50' })),
+        field('Kalb, Schmaltier, Spießer (J-Hirsch), T-Hirsch – Preis je kg (€)', h('input', { name: 'other', inputmode: 'decimal', value: num(prices.other) })),
+        field('Fehlabschuss – erhöhter Preis je kg (€)', h('input', { name: 'wrong', inputmode: 'decimal', value: num(prices.wrong) })),
+        field('Mehrwertsteuersatz (%)', h('input', { name: 'vat', inputmode: 'decimal', value: num(prices.vat), placeholder: 'z.B. 10' })),
+        h('button', { type: 'submit' }, 'Speichern'))));
+}
+
 /* ---------- Abschüsse ---------- */
 
 let KILL_CFG = null;
@@ -683,8 +742,10 @@ const toLocalInput = (iso) => {
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+const companionLabel = (k) => Object.fromEntries(KILL_CFG.companions)[k] || classLabel(k);
+const euro = (n) => n == null ? '–' : n.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
 function companionsText(c) {
-  const parts = Object.entries(c || {}).filter(([, n]) => n).map(([k, n]) => `${n}× ${classLabel(k)}`);
+  const parts = Object.entries(c || {}).filter(([, n]) => n).map(([k, n]) => `${n}× ${companionLabel(k)}`);
   return parts.length ? parts.join(', ') : '–';
 }
 function biometricsText(cls, b) {
@@ -703,11 +764,11 @@ function counter(value, onChange, min = 0) {
 function killTable(kills, { showShooter = true, editable = false } = {}) {
   if (!kills.length) return h('p', { class: 'empty' }, 'Keine Abschüsse.');
   return h('table', {},
-    h('thead', {}, h('tr', {}, ['Datum', 'Stück', 'Zone', showShooter && 'Schütze', 'Ort', 'Schüsse / Distanz', 'Begleitung', 'Körpermaße', editable && '']
+    h('thead', {}, h('tr', {}, ['Datum', 'Stück', 'Zone', showShooter && 'Schütze', 'Ort', 'Schüsse / Distanz', 'Begleitung', 'Körpermaße', 'Preis', editable && '']
       .filter((t) => t !== false).map((t) => h('th', {}, t)))),
-    h('tbody', {}, kills.map((k) => h('tr', {},
+    h('tbody', {}, kills.map((k) => h('tr', { class: k.wrong_kill ? 'wrongrow' : null },
       h('td', {}, new Date(k.shot_at).toLocaleDateString('de-DE', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric' }), h('small', {}, fmtTime(k.shot_at) + ' Uhr')),
-      h('td', {}, h('b', {}, classLabel(k.animal_class))),
+      h('td', {}, h('b', {}, classLabel(k.animal_class)), k.wrong_kill ? h('span', { class: 'badge wrong' }, 'Fehlabschuss') : null),
       h('td', {}, k.zone_name, h('small', {}, k.community_name)),
       showShooter ? h('td', {}, h('a', { href: `#/spezialist/${k.shooter_id}`, class: 'namelink' }, `${k.shooter_first} ${k.shooter_last}`),
         k.in_outing ? null : h('small', { class: 'warn' }, 'ohne Entnahme-Eintrag')) : null,
@@ -715,6 +776,8 @@ function killTable(kills, { showShooter = true, editable = false } = {}) {
       h('td', {}, `${k.shots} ${k.shots === 1 ? 'Schuss' : 'Schüsse'}`, h('small', {}, k.distance_m ? `${k.distance_m} m` : '–')),
       h('td', {}, companionsText(k.companions)),
       h('td', { class: 'bio' }, biometricsText(k.animal_class, k.biometrics)),
+      h('td', { class: 'price' }, k.price_gross != null ? [h('b', {}, euro(k.price_gross)),
+        h('small', {}, `${String(k.biometrics.gewicht).replace('.', ',')} kg × ${euro(k.price_per_kg)}${k.vat_percent ? ' + ' + String(k.vat_percent).replace('.', ',') + ' % MwSt' : ''}`)] : '–'),
       editable ? h('td', {}, h('div', { class: 'actions' },
         h('a', { href: `#/abschuss/${k.id}`, class: 'btnlink' }, 'Bearbeiten'),
         h('button', { class: 'small danger', onclick: async () => {
@@ -740,11 +803,14 @@ async function viewKills() {
     h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Abschüsse'), yearSel, h('span', { class: 'spacer' }),
       h('a', { href: '#/abschuss/neu', class: 'btnlink primary' }, '+ Abschuss eintragen')),
     h('div', { class: 'chips' }, KILL_CFG.classes.map(([k, label]) => h('span', { class: 'chip' }, label, h('b', {}, String(counts[k] || 0)))),
-      h('span', { class: 'chip total' }, 'Gesamt', h('b', {}, String(kills.length)))),
+      h('span', { class: 'chip total' }, 'Gesamt', h('b', {}, String(kills.length))),
+      h('span', { class: 'chip wrong' }, 'Fehlabschüsse', h('b', {}, String(kills.filter((k) => k.wrong_kill).length))),
+      h('span', { class: 'chip total' }, 'Summe', h('b', {}, euro(kills.reduce((t, k) => t + (k.price_gross || 0), 0))))),
     h('div', { class: 'card tablewrap' }, killTable(kills, { editable: true })));
 }
 
 async function viewKillForm(killId) {
+  KILL_CFG = null; // aktuelle Preise laden
   const cfg = await killConfig();
   const { areas } = await api('/structure');
   const zones = [];
@@ -755,11 +821,27 @@ async function viewKillForm(killId) {
     animal_class: existing.animal_class, at: toLocalInput(existing.shot_at), zone_id: String(existing.zone_id),
     shooter_id: String(existing.shooter_id), location: existing.location, lat: existing.lat, lng: existing.lng,
     shots: existing.shots, distance_m: existing.distance_m ?? '', companions: { ...existing.companions },
-    biometrics: { ...existing.biometrics }, showCompanions: Object.keys(existing.companions).length > 0,
+    biometrics: { ...existing.biometrics }, showCompanions: Object.keys(existing.companions).length > 0, wrong_kill: existing.wrong_kill,
   } : {
     animal_class: '', at: toLocalInput(new Date().toISOString()), zone_id: '', shooter_id: '', location: '',
-    lat: null, lng: null, shots: 1, distance_m: '', companions: {}, biometrics: {}, showCompanions: false,
+    lat: null, lng: null, shots: 1, distance_m: '', companions: {}, biometrics: {}, showCompanions: false, wrong_kill: false,
   };
+  const priceEl = h('div', { class: 'pricebox' });
+  function updatePrice() {
+    const p = cfg.prices;
+    const perKg = !f.animal_class ? null : f.wrong_kill ? p.wrong : f.animal_class === 'tier' ? p.tier : p.other;
+    const kg = Number(String(f.biometrics.gewicht ?? '').replace(',', '.'));
+    if (!f.animal_class) return priceEl.replaceChildren(h('span', { class: 'empty' }, 'Preis: bitte zuerst das Stück wählen.'));
+    if (perKg == null) return priceEl.replaceChildren(h('span', { class: 'empty' }, 'Für diese Kategorie hat der Admin noch keinen Preis festgelegt.'));
+    if (!f.biometrics.gewicht || !isFinite(kg) || kg <= 0) return priceEl.replaceChildren(h('span', { class: 'empty' }, `Preis: ${euro(perKg)} je kg${f.wrong_kill ? ' (Fehlabschuss)' : ''} – bitte Gewicht eintragen.`));
+    const net = Math.round(kg * perKg * 100) / 100;
+    const vat = p.vat || 0;
+    const gross = Math.round(net * (1 + vat / 100) * 100) / 100;
+    priceEl.replaceChildren(
+      h('div', {}, `${String(kg).replace('.', ',')} kg × ${euro(perKg)}${f.wrong_kill ? ' (Fehlabschuss)' : ''}`, h('span', {}, euro(net))),
+      h('div', {}, `MwSt ${String(vat).replace('.', ',')} %`, h('span', {}, euro(gross - net))),
+      h('div', { class: 'sum' }, 'Gesamt', h('span', {}, euro(gross))));
+  }
   let shooters = { suggested: [], community: [] };
   const wrap = h('div', {});
   const box = h('div', { class: 'msg', role: 'status' });
@@ -800,12 +882,13 @@ async function viewKillForm(killId) {
       : h('small', { class: 'hint warn' }, 'Laut Entnahme-Protokoll war zu dieser Zeit niemand in dieser Zone. Bitte einen Benutzer der Gemeinde zuweisen.');
 
     const bioDefs = f.animal_class ? cfg.biometrics[f.animal_class] : [];
+    queueMicrotask(updatePrice);
     wrap.replaceChildren(form({ class: 'killform' }, async () => {
       if (!f.animal_class) throw new Error('Bitte angeben, was erlegt wurde');
       const body = {
         animal_class: f.animal_class, shot_at: new Date(f.at).toISOString(), zone_id: Number(f.zone_id), shooter_id: Number(f.shooter_id),
         location: f.location, lat: f.lat, lng: f.lng, shots: f.shots, distance_m: f.distance_m === '' ? '' : Number(f.distance_m),
-        companions: f.companions, biometrics: f.biometrics,
+        companions: f.companions, biometrics: f.biometrics, wrong_kill: f.wrong_kill,
       };
       if (existing) await api(`/kills/${killId}`, { method: 'PUT', body });
       else await api('/kills', { method: 'POST', body });
@@ -838,7 +921,7 @@ async function viewKillForm(killId) {
           field('Distanz des Schusses (m)', h('input', { type: 'number', min: 1, max: 1000, inputmode: 'numeric', value: f.distance_m, oninput: (e) => { f.distance_m = e.target.value; } })))),
       section('Begleitung des Stücks',
         f.showCompanions
-          ? h('div', { class: 'compgrid' }, cfg.classes.map(([k, label]) => h('div', { class: 'compcell' },
+          ? h('div', { class: 'compgrid' }, cfg.companions.map(([k, label]) => h('div', { class: 'compcell' },
             h('span', {}, label), counter(f.companions[k] || 0, (v) => { f.companions[k] = v; if (!v) delete f.companions[k]; draw(); }))))
           : h('button', { type: 'button', class: 'ghost', onclick: () => { f.showCompanions = true; draw(); } }, '+ Begleitung erfassen'),
         f.showCompanions ? h('small', { class: 'hint' }, `Gesamt: ${companionsText(f.companions)}`) : null),
@@ -846,14 +929,19 @@ async function viewKillForm(killId) {
         f.animal_class ? h('div', { class: 'biogrid' }, bioDefs.map(([k, label, unit]) => unit === 'bool'
           ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!f.biometrics[k], onchange: (e) => { f.biometrics[k] = e.target.checked; } }), label)
           : field(`${label}${unit ? ' (' + unit + ')' : ''}`, h('input', { type: 'text', inputmode: 'decimal', value: f.biometrics[k] ?? '',
-            oninput: (e) => { f.biometrics[k] = e.target.value; } }))))
+            oninput: (e) => { f.biometrics[k] = e.target.value; if (k === 'gewicht') updatePrice(); } }))))
           : h('p', { class: 'empty' }, 'Bitte oben zuerst das Stück auswählen.')),
+      section('Fehlabschuss und Preis',
+        h('label', { class: 'check wrongcheck' }, h('input', { type: 'checkbox', checked: f.wrong_kill, onchange: (e) => { f.wrong_kill = e.target.checked; updatePrice(); } }),
+          h('span', {}, h('b', {}, 'Fehlabschuss'), ' – es gilt der erhöhte Preis je kg')),
+        priceEl),
       h('div', { class: 'actions' },
         h('button', { type: 'submit' }, existing ? 'Änderungen speichern' : 'Abschuss speichern'),
         h('a', { href: '#/abschuesse', class: 'btnlink' }, 'Abbrechen'))));
   }
 
   draw();
+  updatePrice();
   loadShooters();
   return h('div', { class: 'killpage' }, h('p', {}, h('a', { href: '#/abschuesse' }, '← Alle Abschüsse')),
     h('h1', {}, existing ? 'Abschuss bearbeiten' : 'Abschuss eintragen'), box, h('div', { class: 'card' }, wrap));
