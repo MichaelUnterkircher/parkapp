@@ -905,7 +905,11 @@ async function viewOutings() {
       x.lat != null ? h('a', { href: `https://www.google.com/maps?q=${x.lat},${x.lng}`, target: '_blank', rel: 'noopener', class: 'btnlink' }, `📍 Karte${x.accuracy ? ' ±' + x.accuracy + ' m' : ''}`) : h('small', { class: 'warn' }, 'ohne Standort'),
       x.phone ? [' ', h('a', { href: 'tel:' + x.phone.replace(/[^+0-9]/g, ''), class: 'btnlink' }, '📞 anrufen')] : null,
       x.kill_id ? h('a', { href: `#/abschuss/${x.kill_id}`, class: 'btnlink' }, '✓ Abschuss eingetragen')
-        : h('a', { href: `#/abschuss/neu-${x.id}`, class: 'btnlink primary' }, '+ Abschuss eintragen'),
+        : [h('a', { href: `#/abschuss/neu-${x.id}`, class: 'btnlink primary' }, '+ Abschuss eintragen'), ' ',
+          h('button', { type: 'button', class: 'small danger', onclick: async () => {
+            if (!confirm(`Schussmeldung von ${x.first_name} ${x.last_name} um ${fmtTime(x.created_at)} Uhr entfernen?\nDas kann nicht rückgängig gemacht werden.`)) return;
+            try { await api(`/shots/${x.id}`, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); }
+          } }, 'Entfernen')],
       h('small', {}, x.notified ? `Push an ${x.notified} ${x.notified === 1 ? 'Gerät' : 'Geräte'} zugestellt` : 'kein Push zugestellt'))))
       : h('p', { class: 'empty' }, 'Keine Schussmeldungen.'));
 
@@ -1286,7 +1290,7 @@ function killActions(k) {
   return h('div', { class: 'actions' },
     h('a', { href: `#/abschuss/${k.id}`, class: 'btnlink' }, 'Bearbeiten'),
     h('button', { class: 'small danger', onclick: async () => {
-      if (!confirm(`Abschuss „${classLabel(k.animal_class)}“ vom ${fmtDateTime(k.shot_at)} wirklich löschen?`)) return;
+      if (!confirm(`Abschuss „${classLabel(k.animal_class)}“ vom ${fmtDateTime(k.shot_at)} wirklich löschen?${k.shot_report_id ? '\nDie zugehörige Schussmeldung wird ebenfalls entfernt.' : ''}`)) return;
       try { await api(`/kills/${k.id}`, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); }
     } }, 'Löschen'));
 }
