@@ -494,7 +494,7 @@ route('POST', '/api/rangers/:id/reset-password', { roles: ADMIN }, async ({ env,
 
 const SPECIALIST_SELECT = `
   SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.birth_date, u.status, u.created_at, u.banned, u.banned_until,
-         cm.id AS community_id, cm.name AS community_name, ci.name AS circle_name, a.id AS area_id, a.name AS area_name
+         cm.id AS community_id, cm.name AS community_name, ci.id AS circle_id, ci.name AS circle_name, a.id AS area_id, a.name AS area_name
   FROM users u
   JOIN communities cm ON cm.id = u.community_id
   JOIN circles ci ON ci.id = cm.circle_id
