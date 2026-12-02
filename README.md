@@ -13,29 +13,17 @@ Läuft komplett auf Cloudflare (Worker + D1-Datenbank + statische Oberfläche).
 
 Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/Taufers** (Entnahmekreise) → **Stilfs, Prad, Glurns, Taufers** (Entnahmegemeinden) → **Zone Prad, Zone Lichtenberg** (Zonen der Gemeinde Prad). Zonen legt der Admin pro Entnahmegemeinde an.
 
-## Auf Cloudflare veröffentlichen
+## Betrieb auf Cloudflare
 
-**Bereits erledigt (über die Cloudflare-Verbindung):** Die D1-Datenbank `parkapp-db` ist angelegt
-(ID `4a1f5068-1d94-45b0-a9d5-b212f9ad4a89`, Region Westeuropa) und in `wrangler.jsonc` eingetragen.
-Alle Tabellen sind erstellt, das Beispiel Obervinschgau mit den Zonen Prad und Lichtenberg ist angelegt,
-und ein einmaliger Einrichtungs-Code für den ersten Admin ist hinterlegt.
-
-**Noch zu tun (einmalig, Node.js 20+ nötig):**
-
-```bash
-cd parkapp
-npm install
-npx wrangler login      # öffnet den Browser → bei Cloudflare anmelden und erlauben
-npm run deploy          # lädt die App hoch und zeigt die Adresse an
-```
-
-Die Adresse sieht so aus: `https://parkapp.<dein-konto>.workers.dev`.
+- **Adresse:** https://parkapp.michael-unterkircher.workers.dev
+- **Konto:** michael.unterkircher@schule.suedtirol.it (Worker `parkapp`, D1-Datenbank `parkapp-db`, Binding `DB`)
+- **Veröffentlichen:** automatisch. Jeder Push auf `main` in diesem Repository wird von Cloudflare gebaut und mit `npx wrangler deploy` veröffentlicht.
 
 ### Ersten Admin anlegen
-Adresse öffnen → „Jetzt einrichten“ → den Einrichtungs-Code eingeben und das Admin-Konto anlegen.
+Adresse öffnen → „Jetzt einrichten“ → Einrichtungs-Code eingeben und das Admin-Konto anlegen.
 Der Code funktioniert nur ein einziges Mal und nur, solange es noch keinen Admin gibt.
 
-### Spätere Änderungen an der Datenbank
+### Änderungen an der Datenbank
 Neue Dateien in `migrations/` werden mit `npm run db:migrate` übernommen (bereits angewendete werden übersprungen).
 
 ### Eigene Domain (optional)
