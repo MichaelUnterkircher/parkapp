@@ -518,3 +518,77 @@ route('POST', '/api/specialists/:id/status', { roles: STAFF }, async ({ env, use
   await env.DB.batch(stmts);
   return json({ ok: true });
 });
+
+/* ---------- Entnahmen (Start / Ende, Live- und Tagesübersicht) ---------- */
+
+const OUTING_SELECT = `
+  SELECT o.id, o.started_at, o.ended_at,
+         u.id AS user_id, u.first_name, u.last_name, u.phone,
+         z.id AS zone_id, z.name AS zone_name,
+         cm.name AS community_name, ci.name AS circle_name, a.id AS area_id, a.name AS area_name
+  FROM outings o
+  JOIN users u ON u.id = o.user_id
+  JOIN zones z ON z.id = o.zone_id
+  JOIN communities cm ON cm.id = z.community_id
+  JOIN circles ci ON ci.id = cm.circle_id
+  JOIN areas a ON a.id = ci.area_id`;
+
+function scopeFilter(user, args) {
+  if (user.role !== 'ranger') return '';
+  args.push(user.id);
+  return ' AND a.id IN (SELECT area_id FROM ranger_areas WHERE user_id = ?)';
+}
+
+async function activeOuting(env, userId) {
+  return await env.DB.prepare(OUTING_SELECT + ' WHERE o.user_id = ? AND o.ended_at IS NULL').bind(userId).first();
+}
+
+// Entnahmespezialist: aktueller Stand + wählbare Zonen seiner Gemeinde
+route('GET', '/api/outings/current', { roles: ['specialist'] }, async ({ env, user }) => {
+  const { results: zones } = await env.DB.prepare(
+    'SELECT id, name FROM zones WHERE community_id = ? ORDER BY name'
+  ).bind(user.community_id).all();
+  return json({ active: await activeOuting(env, user.id), zones });
+});
+
+route('POST', '/api/outings/start', { roles: ['specialist'] }, async ({ env, user, body }) => {
+  const zoneId = id(body.zone_id, 'Zone');
+  const zone = await env.DB.prepare('SELECT id FROM zones WHERE id = ? AND community_id = ?').bind(zoneId, user.community_id).first();
+  if (!zone) fail(400, 'Diese Zone gehört nicht zu deiner Entnahmegemeinde');
+  try {
+    await env.DB.prepare('INSERT INTO outings (user_id, zone_id, started_at) VALUES (?, ?, ?)')
+      .bind(user.id, zoneId, new Date().toISOString()).run();
+  } catch (e) {
+    if (isConstraint(e, 'UNIQUE')) fail(409, 'Du hast bereits eine laufende Entnahme');
+    throw e;
+  }
+  return json({ active: await activeOuting(env, user.id) }, 201);
+});
+
+route('POST', '/api/outings/end', { roles: ['specialist'] }, async ({ env, user }) => {
+  const r = await env.DB.prepare('UPDATE outings SET ended_at = ? WHERE user_id = ? AND ended_at IS NULL')
+    .bind(new Date().toISOString(), user.id).run();
+  if (!r.meta.changes) fail(409, 'Es läuft keine Entnahme');
+  return json({ ok: true });
+});
+
+// Ranger/Admin: wer ist gerade unterwegs
+route('GET', '/api/outings/active', { roles: STAFF }, async ({ env, user }) => {
+  const args = [];
+  const sql = OUTING_SELECT + ' WHERE o.ended_at IS NULL' + scopeFilter(user, args) +
+    ' ORDER BY a.name, z.name, o.started_at';
+  const { results } = await env.DB.prepare(sql).bind(...args).all();
+  return json({ outings: results, now: new Date().toISOString() });
+});
+
+// Ranger/Admin: alle Entnahmen, die einen Zeitraum berühren (Tagesübersicht)
+route('GET', '/api/outings', { roles: STAFF }, async ({ env, user, url }) => {
+  const from = new Date(url.searchParams.get('from') || '');
+  const to = new Date(url.searchParams.get('to') || '');
+  if (isNaN(from) || isNaN(to) || to <= from || to - from > 8 * 864e5) fail(400, 'Ungültiger Zeitraum');
+  const args = [to.toISOString(), from.toISOString()];
+  const sql = OUTING_SELECT + ' WHERE o.started_at < ? AND (o.ended_at IS NULL OR o.ended_at >= ?)' +
+    scopeFilter(user, args) + ' ORDER BY o.started_at';
+  const { results } = await env.DB.prepare(sql).bind(...args).all();
+  return json({ outings: results, now: new Date().toISOString() });
+});

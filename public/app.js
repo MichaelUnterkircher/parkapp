@@ -2,14 +2,14 @@
 // Parkapp – Oberfläche (ohne Framework)
 
 const $app = document.getElementById('app');
-const state = { me: null, editRanger: null, specFilter: 'pending' };
+const state = { me: null, editRanger: null, specFilter: 'pending', choosingZone: false, day: null, timer: null };
 
 const ROLE = { admin: 'Admin', ranger: 'Ranger', specialist: 'Entnahmespezialist' };
 const STATUS = { pending: 'Wartet auf Freischaltung', active: 'Aktiv', rejected: 'Abgelehnt', inactive: 'Deaktiviert' };
 const NAV = {
-  admin: [['gebiete', 'Gebiete'], ['ranger', 'Ranger'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
-  ranger: [['gebiet', 'Mein Gebiet'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
-  specialist: [['konto', 'Mein Konto'], ['gebiet', 'Meine Gemeinde']],
+  admin: [['gebiete', 'Gebiete'], ['entnahmen', 'Entnahmen'], ['ranger', 'Ranger'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
+  ranger: [['entnahmen', 'Entnahmen'], ['gebiet', 'Mein Gebiet'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
+  specialist: [['entnahme', 'Entnahme'], ['konto', 'Mein Konto']],
 };
 
 /* ---------- Helfer ---------- */
@@ -103,6 +103,8 @@ async function logout() {
 }
 
 async function render() {
+  clearInterval(state.timer);
+  state.timer = null;
   const route = currentRoute();
   if (!state.me) {
     if (route === 'registrieren') return mount(await viewRegister());
@@ -113,7 +115,7 @@ async function render() {
   const allowed = NAV[state.me.role].map(([r]) => r);
   const r = allowed.includes(route) ? route : allowed[0];
   if (r !== route) { history.replaceState(null, '', '#/' + r); }
-  const views = { gebiete: viewStructure, ranger: viewRangers, spezialisten: viewSpecialists, gebiet: viewMyArea, konto: viewAccount };
+  const views = { gebiete: viewStructure, ranger: viewRangers, spezialisten: viewSpecialists, gebiet: viewMyArea, konto: viewAccount, entnahme: viewOuting, entnahmen: viewOutings };
   const placeholder = h('p', { class: 'loading' }, 'Lade …');
   mount(appLayout(r, placeholder));
   try { placeholder.replaceWith(await views[r]()); }
@@ -455,6 +457,101 @@ async function viewSpecialists() {
             s.status === 'active' ? h('button', { class: 'small danger', onclick: () => setStatus(s, 'inactive', `${fullName(s)} deaktivieren?`) }, 'Deaktivieren') : null,
             ['rejected', 'inactive'].includes(s.status) ? h('button', { class: 'small ghost', onclick: () => setStatus(s, 'active') }, 'Aktivieren') : null))))))
         : h('p', { class: 'empty' }, 'Keine Einträge.')));
+}
+
+/* ---------- Entnahme (Entnahmespezialist) ---------- */
+
+const TZ = 'Europe/Rome';
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString('de-DE', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+const fmtDateTime = (iso) => new Date(iso).toLocaleString('de-DE', { timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+function fmtDuration(fromIso, toIso) {
+  const min = Math.max(0, Math.round((new Date(toIso) - new Date(fromIso)) / 60000));
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')} min`;
+}
+const sameDay = (a, b) => new Date(a).toLocaleDateString('de-DE', { timeZone: TZ }) === new Date(b).toLocaleDateString('de-DE', { timeZone: TZ });
+const sinceLabel = (iso, now) => (sameDay(iso, now) ? fmtTime(iso) : fmtDateTime(iso));
+
+async function viewOuting() {
+  const { active, zones } = await api('/outings/current');
+  const box = h('div', { class: 'msg', role: 'status' });
+  const act = async (fn) => {
+    try { await fn(); state.choosingZone = false; render(); } catch (e) { showMsg(box, e.message); }
+  };
+  const now = new Date().toISOString();
+  let body;
+  if (active) {
+    body = h('div', { class: 'card outing active' },
+      h('div', { class: 'tag' }, 'Entnahme läuft'),
+      h('div', { class: 'zone-big' }, active.zone_name),
+      h('p', { class: 'lead' }, `seit ${sinceLabel(active.started_at, now)} Uhr · ${fmtDuration(active.started_at, now)}`),
+      h('button', { class: 'bigbtn danger', onclick: () => confirm('Entnahme jetzt beenden?') && act(() => api('/outings/end', { method: 'POST', body: {} })) }, 'Entnahme beenden'));
+    state.timer = setInterval(render, 60000);
+  } else if (state.choosingZone) {
+    body = h('div', { class: 'card outing' },
+      h('h2', {}, 'In welcher Zone bist du unterwegs?'),
+      zones.length
+        ? h('div', { class: 'zonebtns' }, zones.map((z) => h('button', { class: 'bigbtn', onclick: () => act(() => api('/outings/start', { method: 'POST', body: { zone_id: z.id } })) }, z.name)))
+        : h('p', { class: 'empty' }, 'Für deine Entnahmegemeinde sind noch keine Zonen angelegt. Bitte wende dich an deinen Ranger.'),
+      h('button', { class: 'ghost', style: 'margin-top:.8rem', onclick: () => { state.choosingZone = false; render(); } }, 'Abbrechen'));
+  } else {
+    body = h('div', { class: 'card outing' },
+      h('button', { class: 'bigbtn', onclick: () => { state.choosingZone = true; render(); } }, 'Entnahme starten'));
+  }
+  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body);
+}
+
+/* ---------- Entnahmen (Ranger / Admin) ---------- */
+
+function localDayRange(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const from = new Date(y, m - 1, d);
+  const to = new Date(y, m - 1, d + 1);
+  return { from: from.toISOString(), to: to.toISOString() };
+}
+const todayStr = () => new Date().toLocaleDateString('sv-SE');
+
+async function viewOutings() {
+  state.day ??= todayStr();
+  const { from, to } = localDayRange(state.day);
+  const [{ outings: active, now }, { outings: day }] = await Promise.all([
+    api('/outings/active'),
+    api(`/outings?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+  ]);
+  state.timer = setInterval(render, 60000);
+
+  const byZone = {};
+  for (const o of active) (byZone[`${o.zone_name}|${o.community_name}`] ??= []).push(o);
+  const tel = (p) => (p ? h('a', { href: 'tel:' + p.replace(/[^+0-9]/g, '') }, p) : '–');
+
+  const dateInput = h('input', { type: 'date', value: state.day, max: todayStr(), onchange: (e) => { state.day = e.target.value || todayStr(); render(); } });
+  const totalMin = day.reduce((s, o) => s + (new Date(o.ended_at || now) - new Date(o.started_at)) / 60000, 0);
+
+  return h('div', {},
+    h('h1', {}, 'Entnahmen'),
+    h('div', { class: 'card' },
+      h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Jetzt unterwegs'), h('span', { class: 'spacer' }),
+        h('span', { class: 'badge ' + (active.length ? 'active' : 'inactive') }, `${active.length} ${active.length === 1 ? 'Person' : 'Personen'}`),
+        h('span', { class: 'tag' }, `Stand ${fmtTime(now)}`)),
+      active.length ? h('div', { class: 'zonegrid' }, Object.entries(byZone).map(([key, list]) => {
+        const [zone, comm] = key.split('|');
+        return h('div', { class: 'zonecard' },
+          h('div', { class: 'tag' }, comm), h('strong', {}, zone),
+          h('ul', {}, list.map((o) => h('li', {},
+            h('span', {}, `${o.first_name} ${o.last_name}`),
+            h('small', {}, `seit ${sinceLabel(o.started_at, now)} · ${fmtDuration(o.started_at, now)} · `, tel(o.phone))))));
+      })) : h('p', { class: 'empty' }, 'Derzeit ist niemand bei der Entnahme.')),
+    h('div', { class: 'card tablewrap' },
+      h('div', { class: 'toolbar' }, h('h2', { style: 'margin:0' }, 'Tagesübersicht'), dateInput, h('span', { class: 'spacer' }),
+        h('span', { class: 'tag' }, `${day.length} Entnahmen · ${fmtDuration(0, totalMin * 60000)} gesamt`)),
+      day.length ? h('table', {},
+        h('thead', {}, h('tr', {}, ['Name', 'Zone', 'Beginn', 'Ende', 'Dauer'].map((t) => h('th', {}, t)))),
+        h('tbody', {}, day.map((o) => h('tr', {},
+          h('td', {}, `${o.first_name} ${o.last_name}`, h('small', {}, tel(o.phone))),
+          h('td', {}, o.zone_name, h('small', {}, `${o.community_name} · ${o.circle_name}`)),
+          h('td', {}, sinceLabel(o.started_at, from)),
+          h('td', {}, o.ended_at ? sinceLabel(o.ended_at, from) : h('span', { class: 'badge active' }, 'unterwegs')),
+          h('td', {}, fmtDuration(o.started_at, o.ended_at || now))))))
+        : h('p', { class: 'empty' }, 'An diesem Tag gab es keine Entnahmen.')));
 }
 
 /* ---------- Start ---------- */
