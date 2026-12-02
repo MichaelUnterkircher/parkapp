@@ -991,7 +991,7 @@ function killTable(kills, { showShooter = true, editable = false, sort = null } 
     h('tbody', {}, kills.map((k) => h('tr', { class: k.wrong_kill ? 'wrongrow' : null },
       h('td', {}, new Date(k.shot_at).toLocaleDateString('de-DE', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric' }), h('small', {}, fmtTime(k.shot_at) + ' Uhr')),
       h('td', {}, h('b', {}, classLabel(k.animal_class)), k.wrong_kill ? h('span', { class: 'badge wrong' }, 'Fehlabschuss') : null),
-      h('td', {}, k.zone_name, h('small', {}, k.community_name)),
+      h('td', {}, k.zone_name, h('small', {}, `${k.community_name} · ${k.circle_name}`)),
       showShooter ? h('td', {}, h('a', { href: `#/spezialist/${k.shooter_id}`, class: 'namelink' }, `${k.shooter_first} ${k.shooter_last}`),
         k.in_outing ? null : h('small', { class: 'warn' }, 'ohne Entnahme-Eintrag')) : null,
       h('td', {}, k.location, k.lat != null ? h('small', {}, h('a', { href: `https://www.openstreetmap.org/?mlat=${k.lat}&mlon=${k.lng}#map=16/${k.lat}/${k.lng}`, target: '_blank', rel: 'noopener' }, 'Karte')) : null),
@@ -1023,27 +1023,43 @@ async function viewKills() {
   for (const k of kills) counts[k.animal_class] = (counts[k.animal_class] || 0) + 1;
 
   // Filter (Klick auf die Kästchen oben, Zone, Schütze, Ort) und Sortierung (Klick auf Spaltenkopf)
-  const F = (state.killFilter ??= { classes: [], wrong: false, zone: '', shooter: '', q: '' });
+  const F = (state.killFilter ??= { classes: [], wrong: false, area: '', circle: '', community: '', zone: '', shooter: '', q: '' });
   const S = (state.killSort ??= { key: 'date', dir: -1 });
   const toggleClass = (c) => { F.classes = F.classes.includes(c) ? F.classes.filter((x) => x !== c) : [...F.classes, c]; render(); };
-  const anyFilter = F.classes.length || F.wrong || F.zone || F.shooter || F.q;
+  const anyFilter = F.classes.length || F.wrong || F.area || F.circle || F.community || F.zone || F.shooter || F.q;
   const needle = F.q.trim().toLowerCase();
   const shown = kills.filter((k) =>
     (!F.classes.length || F.classes.includes(k.animal_class)) && (!F.wrong || k.wrong_kill) &&
+    (!F.area || String(k.area_id) === F.area) && (!F.circle || String(k.circle_id) === F.circle) &&
+    (!F.community || String(k.community_id) === F.community) &&
     (!F.zone || String(k.zone_id) === F.zone) && (!F.shooter || String(k.shooter_id) === F.shooter) &&
     (!needle || `${k.location} ${k.zone_name} ${k.community_name} ${k.shooter_first} ${k.shooter_last}`.toLowerCase().includes(needle)));
   const sortVal = {
-    date: (k) => k.shot_at, class: (k) => classLabel(k.animal_class), zone: (k) => k.zone_name + ' ' + k.community_name,
+    date: (k) => k.shot_at, class: (k) => classLabel(k.animal_class),
+    zone: (k) => [k.area_name, k.circle_name, k.community_name, k.zone_name].join('\u0001').toLowerCase(),
     shooter: (k) => `${k.shooter_last} ${k.shooter_first}`, place: (k) => (k.location || '').toLowerCase(),
     shots: (k) => k.shots, price: (k) => k.price_gross ?? -1,
   }[S.key];
   shown.sort((a, b) => { const x = sortVal(a), y = sortVal(b); return (x < y ? -1 : x > y ? 1 : 0) * S.dir || (a.shot_at < b.shot_at ? 1 : -1); });
   const opts = (pairs) => [...new Map(pairs).entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([v, t]) => h('option', { value: v }, t));
-  const zoneSel = h('select', { onchange: (e) => { F.zone = e.target.value; render(); } }, h('option', { value: '' }, 'Alle Zonen'),
-    opts(kills.map((k) => [String(k.zone_id), `${k.zone_name} (${k.community_name})`])));
-  zoneSel.value = F.zone;
+  // Auswahl stufenweise: Gebiet → Entnahmekreis → Gemeinde → Zone (jeweils nur passende Einträge)
+  const inArea = kills.filter((k) => !F.area || String(k.area_id) === F.area);
+  const inCircle = inArea.filter((k) => !F.circle || String(k.circle_id) === F.circle);
+  const inComm = inCircle.filter((k) => !F.community || String(k.community_id) === F.community);
+  const sel = (key, all, pairs, reset) => {
+    const el = h('select', { onchange: (e) => { F[key] = e.target.value; reset.forEach((r) => (F[r] = '')); render(); } },
+      h('option', { value: '' }, all), opts(pairs));
+    el.value = F[key];
+    return el;
+  };
+  const areaCount = new Set(kills.map((k) => k.area_id)).size;
+  const areaSel = state.me.role === 'admin' || areaCount > 1
+    ? sel('area', 'Alle Gebiete', kills.map((k) => [String(k.area_id), k.area_name]), ['circle', 'community', 'zone']) : null;
+  const circleSel = sel('circle', 'Alle Entnahmekreise', inArea.map((k) => [String(k.circle_id), k.circle_name]), ['community', 'zone']);
+  const commSel = sel('community', 'Alle Gemeinden', inCircle.map((k) => [String(k.community_id), k.community_name]), ['zone']);
+  const zoneSel = sel('zone', 'Alle Zonen', inComm.map((k) => [String(k.zone_id), `${k.zone_name} (${k.community_name})`]), []);
   const shooterSel = h('select', { onchange: (e) => { F.shooter = e.target.value; render(); } }, h('option', { value: '' }, 'Alle Schützen'),
-    opts(kills.map((k) => [String(k.shooter_id), `${k.shooter_last} ${k.shooter_first}`])));
+    opts(inComm.map((k) => [String(k.shooter_id), `${k.shooter_last} ${k.shooter_first}`])));
   shooterSel.value = F.shooter;
   const search = h('input', { type: 'search', placeholder: 'Ort, Zone, Name …', value: F.q, style: 'min-width:180px',
     oninput: (e) => { F.q = e.target.value; clearTimeout(state.searchT); state.searchT = setTimeout(async () => { await render(); const el = document.querySelector('.killfilter input[type=search]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 300); } });
@@ -1057,10 +1073,10 @@ async function viewKills() {
       load: async (from, to) => (await api(`/kills?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).kills.reverse() }) : null,
     h('div', { class: 'chips' },
       KILL_CFG.classes.map(([k, label]) => chip(label, counts[k] || 0, { active: F.classes.includes(k), onclick: () => toggleClass(k) })),
-      chip('Gesamt', kills.length, { active: !anyFilter, cls: 'total', onclick: () => { state.killFilter = { classes: [], wrong: false, zone: '', shooter: '', q: '' }; render(); } }),
+      chip('Gesamt', kills.length, { active: !anyFilter, cls: 'total', onclick: () => { state.killFilter = { classes: [], wrong: false, area: '', circle: '', community: '', zone: '', shooter: '', q: '' }; render(); } }),
       chip('Fehlabschüsse', kills.filter((k) => k.wrong_kill).length, { active: F.wrong, cls: 'wrong', onclick: () => { F.wrong = !F.wrong; render(); } })),
-    h('div', { class: 'toolbar killfilter' }, zoneSel, shooterSel, search,
-      anyFilter ? h('button', { type: 'button', class: 'small ghost', onclick: () => { state.killFilter = { classes: [], wrong: false, zone: '', shooter: '', q: '' }; render(); } }, 'Filter zurücksetzen') : null,
+    h('div', { class: 'toolbar killfilter' }, areaSel, circleSel, commSel, zoneSel, shooterSel, search,
+      anyFilter ? h('button', { type: 'button', class: 'small ghost', onclick: () => { state.killFilter = { classes: [], wrong: false, area: '', circle: '', community: '', zone: '', shooter: '', q: '' }; render(); } }, 'Filter zurücksetzen') : null,
       h('span', { class: 'spacer' }),
       h('span', { class: 'tag' }, anyFilter ? `${shown.length} von ${kills.length} angezeigt` : `${kills.length} Abschüsse`),
       h('span', { class: 'chip total' }, 'Summe', h('b', {}, euro(shown.reduce((t, k) => t + (k.price_gross || 0), 0))))),

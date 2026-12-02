@@ -741,7 +741,7 @@ function normCompanions(c) {
 const OUTING_MARGIN_MS = 30 * 60000; // Toleranz für den Schützen-Vorschlag
 
 const KILL_SELECT = `
-  SELECT k.*, z.name AS zone_name, cm.id AS community_id, cm.name AS community_name, ci.name AS circle_name,
+  SELECT k.*, z.name AS zone_name, cm.id AS community_id, cm.name AS community_name, ci.id AS circle_id, ci.name AS circle_name,
          a.id AS area_id, a.name AS area_name,
          s.first_name AS shooter_first, s.last_name AS shooter_last, s.username AS shooter_username,
          r.first_name AS recorder_first, r.last_name AS recorder_last
