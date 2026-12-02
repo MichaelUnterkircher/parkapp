@@ -25,6 +25,18 @@ Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/T
   - *Beliebig wechseln* – Zonen beliebig oft am Tag (Standard)
   - Zeiten gelten in der Zeitzone Europe/Rome.
 
+## Abschüsse (Rotwild)
+
+- **Ranger / Admin:** Seite „Abschüsse“ → **+ Abschuss eintragen**. Erfasst werden:
+  - Stück: T-Hirsch, Tier, Schmaltier, J-Hirsch, Kalb männlich, Kalb weiblich
+  - Datum und Uhrzeit, Zone (nur im eigenen Gebiet), Ort (Text, optional GPS über „Standort übernehmen“)
+  - **Schütze:** Vorschlag aus dem Entnahme-Protokoll (wer zu dieser Zeit ±30 min in der Zone unterwegs war). Ist dort niemand eingetragen, kann jeder Entnahmespezialist der Gemeinde zugewiesen werden; der Abschuss wird dann als „ohne Entnahme-Eintrag“ markiert.
+  - Abgegebene Schüsse (Zähler ab 1), Distanz in m
+  - Begleitung des Stücks: Raster mit Zähler je Klasse
+  - Körpermaße je nach Stück: alle – Gewicht aufgebrochen (kg), Hinterfußlänge (cm), Unterkieferlänge (mm); T-Hirsch zusätzlich Enden links/rechts, Stangenlänge links/rechts, Auslage; J-Hirsch Spießlänge links/rechts; Tier „laktierend“. Die Liste steht in `src/index.js` (`BIOMETRICS`) und lässt sich leicht anpassen.
+- Liste je Jahr mit Zählern je Klasse; Bearbeiten und Löschen möglich.
+- **Schütze** sieht seine Abschüsse auf der Startseite unter „Meine Abschüsse“; Ranger sehen sie auch auf der Detailseite des Entnahmespezialisten.
+
 ## Betrieb auf Cloudflare
 
 - **Adresse:** https://parkapp.michael-unterkircher.workers.dev

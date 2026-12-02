@@ -7,8 +7,8 @@ const state = { me: null, editRanger: null, specFilter: '', specSearch: '', dayU
 const ROLE = { admin: 'Admin', ranger: 'Ranger', specialist: 'Entnahmespezialist' };
 const STATUS = { pending: 'Wartet auf Freischaltung', active: 'Aktiv', rejected: 'Abgelehnt', inactive: 'Deaktiviert' };
 const NAV = {
-  admin: [['gebiete', 'Gebiete'], ['entnahmen', 'Entnahmen'], ['ranger', 'Ranger'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
-  ranger: [['entnahmen', 'Entnahmen'], ['gebiet', 'Mein Gebiet'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
+  admin: [['gebiete', 'Gebiete'], ['entnahmen', 'Entnahmen'], ['abschuesse', 'Abschüsse'], ['ranger', 'Ranger'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
+  ranger: [['entnahmen', 'Entnahmen'], ['abschuesse', 'Abschüsse'], ['gebiet', 'Mein Gebiet'], ['spezialisten', 'Entnahmespezialisten'], ['konto', 'Mein Konto']],
   specialist: [['entnahme', 'Entnahme'], ['konto', 'Mein Konto']],
 };
 
@@ -113,6 +113,14 @@ async function render() {
   }
   if (state.me.must_change_password) return mount(appLayout('', viewPassword(true)));
   const allowed = NAV[state.me.role].map(([r]) => r);
+  const killRoute = /^abschuss\/(neu|\d+)$/.exec(route);
+  if (killRoute && allowed.includes('abschuesse')) {
+    const placeholder = h('p', { class: 'loading' }, 'Lade …');
+    mount(appLayout('abschuesse', placeholder));
+    try { placeholder.replaceWith(await viewKillForm(killRoute[1] === 'neu' ? null : Number(killRoute[1]))); }
+    catch (err) { placeholder.replaceWith(h('div', { class: 'msg err' }, err.message)); }
+    return;
+  }
   const detail = /^spezialist\/(\d+)$/.exec(route);
   if (detail && allowed.includes('spezialisten')) {
     const placeholder = h('p', { class: 'loading' }, 'Lade …');
@@ -123,7 +131,7 @@ async function render() {
   }
   const r = allowed.includes(route) ? route : allowed[0];
   if (r !== route) { history.replaceState(null, '', '#/' + r); }
-  const views = { gebiete: viewStructure, ranger: viewRangers, spezialisten: viewSpecialists, gebiet: viewMyArea, konto: viewAccount, entnahme: viewOuting, entnahmen: viewOutings };
+  const views = { gebiete: viewStructure, ranger: viewRangers, spezialisten: viewSpecialists, gebiet: viewMyArea, konto: viewAccount, entnahme: viewOuting, entnahmen: viewOutings, abschuesse: viewKills };
   const placeholder = h('p', { class: 'loading' }, 'Lade …');
   mount(appLayout(r, placeholder));
   try { placeholder.replaceWith(await views[r]()); }
@@ -539,7 +547,16 @@ async function viewOuting() {
     body = h('div', { class: 'card outing' },
       h('button', { class: 'bigbtn', onclick: () => { state.choosingZone = true; render(); } }, 'Entnahme starten'));
   }
-  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body, statsCard(stats, 'Meine Entnahmen'));
+  await killConfig();
+  const { kills } = await api('/kills/mine');
+  const myKills = h('div', { class: 'card' }, h('h2', {}, `Meine Abschüsse (${kills.length})`),
+    kills.length ? h('div', { class: 'killcards' }, kills.map((k) => h('div', { class: 'killcard' },
+      h('div', { class: 'kc-head' }, h('b', {}, classLabel(k.animal_class)), h('span', {}, fmtDateTime(k.shot_at))),
+      h('div', {}, `${k.zone_name} · ${k.location}`),
+      h('small', {}, `${k.shots} ${k.shots === 1 ? 'Schuss' : 'Schüsse'}${k.distance_m ? ' · ' + k.distance_m + ' m' : ''}`),
+      biometricsText(k.animal_class, k.biometrics) !== '–' ? h('small', {}, biometricsText(k.animal_class, k.biometrics)) : null)))
+      : h('p', { class: 'empty' }, 'Noch keine Abschüsse eingetragen.'));
+  return h('div', { class: 'outing-wrap' }, h('h1', {}, `Hallo ${state.me.first_name}`), box, body, myKills, statsCard(stats, 'Meine Entnahmen'));
 }
 
 const mins = (m) => fmtDuration(0, m * 60000);
@@ -561,7 +578,8 @@ function statsCard(stats, title) {
 /* ---------- Detail Entnahmespezialist (Ranger / Admin) ---------- */
 
 async function viewSpecialistDetail(id) {
-  const { specialist: s, stats, outings, now } = await api(`/specialists/${id}`);
+  await killConfig();
+  const { specialist: s, stats, outings, kills, now } = await api(`/specialists/${id}`);
   const facts = [
     ['E-Mail', h('a', { href: 'mailto:' + s.email }, s.email)],
     ['Telefon', h('a', { href: 'tel:' + (s.phone || '').replace(/[^+0-9]/g, '') }, s.phone || '–')],
@@ -578,6 +596,7 @@ async function viewSpecialistDetail(id) {
       h('div', { class: 'card' }, h('h2', {}, 'Persönliche Daten'),
         h('dl', { class: 'facts' }, facts.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))),
       statsCard(stats, 'Entnahmen gesamt')),
+    h('div', { class: 'card tablewrap' }, h('h2', {}, `Abschüsse (${kills.length})`), killTable(kills, { showShooter: false, editable: true })),
     h('div', { class: 'card tablewrap' },
       h('h2', {}, `Alle Entnahmen (${outings.length})`),
       outings.length ? h('table', {},
@@ -649,6 +668,195 @@ async function viewOutings() {
           h('td', {}, o.ended_at ? sinceLabel(o.ended_at, from) : h('span', { class: 'badge active' }, 'unterwegs')),
           h('td', {}, fmtDuration(o.started_at, o.ended_at || now))))))
         : h('p', { class: 'empty' }, 'An diesem Tag gab es keine Entnahmen.')));
+}
+
+/* ---------- Abschüsse ---------- */
+
+let KILL_CFG = null;
+async function killConfig() {
+  KILL_CFG ??= await api('/kills/config');
+  return KILL_CFG;
+}
+const classLabel = (k) => Object.fromEntries(KILL_CFG.classes)[k] || k;
+const toLocalInput = (iso) => {
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+function companionsText(c) {
+  const parts = Object.entries(c || {}).filter(([, n]) => n).map(([k, n]) => `${n}× ${classLabel(k)}`);
+  return parts.length ? parts.join(', ') : '–';
+}
+function biometricsText(cls, b) {
+  const defs = KILL_CFG.biometrics[cls] || [];
+  const parts = defs.filter(([k]) => b?.[k] !== undefined && b?.[k] !== '').map(([k, label, unit]) =>
+    unit === 'bool' ? `${label}: ${b[k] ? 'ja' : 'nein'}` : `${label} ${String(b[k]).replace('.', ',')}${unit && unit !== 'Stk.' ? ' ' + unit : ''}`);
+  return parts.length ? parts.join(' · ') : '–';
+}
+function counter(value, onChange, min = 0) {
+  return h('span', { class: 'counter' },
+    h('button', { type: 'button', class: 'small ghost', disabled: value <= min, onclick: () => onChange(value - 1) }, '−'),
+    h('b', {}, String(value)),
+    h('button', { type: 'button', class: 'small', onclick: () => onChange(value + 1) }, '+'));
+}
+
+function killTable(kills, { showShooter = true, editable = false } = {}) {
+  if (!kills.length) return h('p', { class: 'empty' }, 'Keine Abschüsse.');
+  return h('table', {},
+    h('thead', {}, h('tr', {}, ['Datum', 'Stück', 'Zone', showShooter && 'Schütze', 'Ort', 'Schüsse / Distanz', 'Begleitung', 'Körpermaße', editable && '']
+      .filter((t) => t !== false).map((t) => h('th', {}, t)))),
+    h('tbody', {}, kills.map((k) => h('tr', {},
+      h('td', {}, new Date(k.shot_at).toLocaleDateString('de-DE', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric' }), h('small', {}, fmtTime(k.shot_at) + ' Uhr')),
+      h('td', {}, h('b', {}, classLabel(k.animal_class))),
+      h('td', {}, k.zone_name, h('small', {}, k.community_name)),
+      showShooter ? h('td', {}, h('a', { href: `#/spezialist/${k.shooter_id}`, class: 'namelink' }, `${k.shooter_first} ${k.shooter_last}`),
+        k.in_outing ? null : h('small', { class: 'warn' }, 'ohne Entnahme-Eintrag')) : null,
+      h('td', {}, k.location, k.lat != null ? h('small', {}, h('a', { href: `https://www.openstreetmap.org/?mlat=${k.lat}&mlon=${k.lng}#map=16/${k.lat}/${k.lng}`, target: '_blank', rel: 'noopener' }, 'Karte')) : null),
+      h('td', {}, `${k.shots} ${k.shots === 1 ? 'Schuss' : 'Schüsse'}`, h('small', {}, k.distance_m ? `${k.distance_m} m` : '–')),
+      h('td', {}, companionsText(k.companions)),
+      h('td', { class: 'bio' }, biometricsText(k.animal_class, k.biometrics)),
+      editable ? h('td', {}, h('div', { class: 'actions' },
+        h('a', { href: `#/abschuss/${k.id}`, class: 'btnlink' }, 'Bearbeiten'),
+        h('button', { class: 'small danger', onclick: async () => {
+          if (!confirm(`Abschuss „${classLabel(k.animal_class)}“ vom ${fmtDateTime(k.shot_at)} wirklich löschen?`)) return;
+          try { await api(`/kills/${k.id}`, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); }
+        } }, 'Löschen'))) : null))));
+}
+
+async function viewKills() {
+  await killConfig();
+  state.killYear ??= String(new Date().getFullYear());
+  const y = Number(state.killYear);
+  const from = new Date(y, 0, 1).toISOString();
+  const to = new Date(y + 1, 0, 1).toISOString();
+  const { kills } = await api(`/kills?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+  const years = [];
+  for (let i = new Date().getFullYear(); i >= 2026; i--) years.push(String(i));
+  const yearSel = h('select', { onchange: (e) => { state.killYear = e.target.value; render(); } }, years.map((v) => h('option', { value: v }, v)));
+  yearSel.value = state.killYear;
+  const counts = {};
+  for (const k of kills) counts[k.animal_class] = (counts[k.animal_class] || 0) + 1;
+  return h('div', {},
+    h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Abschüsse'), yearSel, h('span', { class: 'spacer' }),
+      h('a', { href: '#/abschuss/neu', class: 'btnlink primary' }, '+ Abschuss eintragen')),
+    h('div', { class: 'chips' }, KILL_CFG.classes.map(([k, label]) => h('span', { class: 'chip' }, label, h('b', {}, String(counts[k] || 0)))),
+      h('span', { class: 'chip total' }, 'Gesamt', h('b', {}, String(kills.length)))),
+    h('div', { class: 'card tablewrap' }, killTable(kills, { editable: true })));
+}
+
+async function viewKillForm(killId) {
+  const cfg = await killConfig();
+  const { areas } = await api('/structure');
+  const zones = [];
+  for (const a of areas) for (const c of a.circles) for (const cm of c.communities) for (const z of cm.zones)
+    zones.push({ ...z, community: cm.name, circle: c.name, area: a.name });
+  const existing = killId ? (await api(`/kills/${killId}`)).kill : null;
+  const f = existing ? {
+    animal_class: existing.animal_class, at: toLocalInput(existing.shot_at), zone_id: String(existing.zone_id),
+    shooter_id: String(existing.shooter_id), location: existing.location, lat: existing.lat, lng: existing.lng,
+    shots: existing.shots, distance_m: existing.distance_m ?? '', companions: { ...existing.companions },
+    biometrics: { ...existing.biometrics }, showCompanions: Object.keys(existing.companions).length > 0,
+  } : {
+    animal_class: '', at: toLocalInput(new Date().toISOString()), zone_id: '', shooter_id: '', location: '',
+    lat: null, lng: null, shots: 1, distance_m: '', companions: {}, biometrics: {}, showCompanions: false,
+  };
+  let shooters = { suggested: [], community: [] };
+  const wrap = h('div', {});
+  const box = h('div', { class: 'msg', role: 'status' });
+
+  async function loadShooters() {
+    shooters = { suggested: [], community: [] };
+    if (f.zone_id && f.at) {
+      try { shooters = await api(`/kills/shooters?zone_id=${f.zone_id}&at=${encodeURIComponent(new Date(f.at).toISOString())}`); }
+      catch (e) { showMsg(box, e.message); }
+    }
+    const ids = [...shooters.suggested, ...shooters.community].map((u) => String(u.id));
+    if (!ids.includes(f.shooter_id)) f.shooter_id = shooters.suggested.length === 1 ? String(shooters.suggested[0].id) : (existing && f.shooter_id === String(existing.shooter_id) ? f.shooter_id : '');
+    draw();
+  }
+
+  function section(title, ...kids) { return h('div', { class: 'formsec' }, h('h3', {}, title), ...kids); }
+
+  function draw() {
+    const zoneSel = h('select', { required: true, onchange: (e) => { f.zone_id = e.target.value; loadShooters(); } },
+      h('option', { value: '' }, '– Zone wählen –'),
+      Object.entries(zones.reduce((g, z) => ((g[`${z.area} – ${z.community}`] ??= []).push(z), g), {}))
+        .map(([g, list]) => h('optgroup', { label: g }, list.map((z) => h('option', { value: z.id }, z.name)))));
+    zoneSel.value = f.zone_id;
+
+    const sugIds = new Set(shooters.suggested.map((u) => u.id));
+    const others = shooters.community.filter((u) => !sugIds.has(u.id));
+    const shooterSel = h('select', { required: true, disabled: !f.zone_id, onchange: (e) => { f.shooter_id = e.target.value; } },
+      h('option', { value: '' }, f.zone_id ? '– Schütze wählen –' : '– zuerst Zone wählen –'),
+      shooters.suggested.length ? h('optgroup', { label: 'Vorschlag: war zu dieser Zeit in der Zone' },
+        shooters.suggested.map((u) => h('option', { value: u.id }, `${u.first_name} ${u.last_name}`))) : null,
+      others.length ? h('optgroup', { label: 'Weitere Benutzer der Gemeinde' },
+        others.map((u) => h('option', { value: u.id }, `${u.first_name} ${u.last_name}`))) : null,
+      existing && ![...shooters.suggested, ...shooters.community].some((u) => String(u.id) === String(existing.shooter_id))
+        ? h('option', { value: existing.shooter_id }, `${existing.shooter_first} ${existing.shooter_last}`) : null);
+    shooterSel.value = f.shooter_id;
+    const shooterHint = !f.zone_id ? null
+      : shooters.suggested.length ? h('small', { class: 'hint ok' }, `${shooters.suggested.length === 1 ? 'Eine Person war' : shooters.suggested.length + ' Personen waren'} laut Entnahme-Protokoll zu dieser Zeit in der Zone.`)
+      : h('small', { class: 'hint warn' }, 'Laut Entnahme-Protokoll war zu dieser Zeit niemand in dieser Zone. Bitte einen Benutzer der Gemeinde zuweisen.');
+
+    const bioDefs = f.animal_class ? cfg.biometrics[f.animal_class] : [];
+    wrap.replaceChildren(form({ class: 'killform' }, async () => {
+      if (!f.animal_class) throw new Error('Bitte angeben, was erlegt wurde');
+      const body = {
+        animal_class: f.animal_class, shot_at: new Date(f.at).toISOString(), zone_id: Number(f.zone_id), shooter_id: Number(f.shooter_id),
+        location: f.location, lat: f.lat, lng: f.lng, shots: f.shots, distance_m: f.distance_m === '' ? '' : Number(f.distance_m),
+        companions: f.companions, biometrics: f.biometrics,
+      };
+      if (existing) await api(`/kills/${killId}`, { method: 'PUT', body });
+      else await api('/kills', { method: 'POST', body });
+      go('abschuesse');
+    },
+      section('Was wurde erlegt?',
+        h('div', { class: 'classbtns' }, cfg.classes.map(([k, label]) => h('button', {
+          type: 'button', class: f.animal_class === k ? 'sel' : 'ghost',
+          onclick: () => { f.animal_class = k; draw(); },
+        }, label)))),
+      section('Wann und wo?',
+        h('div', { class: 'row' },
+          field('Datum und Uhrzeit', h('input', { type: 'datetime-local', required: true, value: f.at, max: toLocalInput(new Date().toISOString()),
+            onchange: (e) => { f.at = e.target.value; loadShooters(); } })),
+          field('Zone', zoneSel)),
+        h('div', { class: 'row' },
+          h('label', { class: 'f' }, 'Schütze', shooterSel, shooterHint),
+          h('label', { class: 'f' }, 'Ort',
+            h('input', { required: true, maxlength: 200, value: f.location, placeholder: 'z.B. Flurname, Weg, Hütte', oninput: (e) => { f.location = e.target.value; } }),
+            h('span', { class: 'gps' },
+              h('button', { type: 'button', class: 'small ghost', onclick: () => {
+                if (!navigator.geolocation) return alert('Standort ist auf diesem Gerät nicht verfügbar');
+                navigator.geolocation.getCurrentPosition((p) => { f.lat = +p.coords.latitude.toFixed(6); f.lng = +p.coords.longitude.toFixed(6); draw(); },
+                  () => alert('Standort konnte nicht ermittelt werden'), { enableHighAccuracy: true, timeout: 15000 });
+              } }, '📍 Standort übernehmen'),
+              f.lat != null ? h('small', {}, `${f.lat}, ${f.lng} `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); f.lat = f.lng = null; draw(); } }, 'entfernen')) : null)))),
+      section('Schuss',
+        h('div', { class: 'row' },
+          h('div', { class: 'f' }, 'Abgegebene Schüsse', h('div', {}, counter(f.shots, (v) => { f.shots = v; draw(); }, 1))),
+          field('Distanz des Schusses (m)', h('input', { type: 'number', min: 1, max: 1000, inputmode: 'numeric', value: f.distance_m, oninput: (e) => { f.distance_m = e.target.value; } })))),
+      section('Begleitung des Stücks',
+        f.showCompanions
+          ? h('div', { class: 'compgrid' }, cfg.classes.map(([k, label]) => h('div', { class: 'compcell' },
+            h('span', {}, label), counter(f.companions[k] || 0, (v) => { f.companions[k] = v; if (!v) delete f.companions[k]; draw(); }))))
+          : h('button', { type: 'button', class: 'ghost', onclick: () => { f.showCompanions = true; draw(); } }, '+ Begleitung erfassen'),
+        f.showCompanions ? h('small', { class: 'hint' }, `Gesamt: ${companionsText(f.companions)}`) : null),
+      section('Körpermaße' + (f.animal_class ? ` – ${classLabel(f.animal_class)}` : ''),
+        f.animal_class ? h('div', { class: 'biogrid' }, bioDefs.map(([k, label, unit]) => unit === 'bool'
+          ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!f.biometrics[k], onchange: (e) => { f.biometrics[k] = e.target.checked; } }), label)
+          : field(`${label}${unit ? ' (' + unit + ')' : ''}`, h('input', { type: 'text', inputmode: 'decimal', value: f.biometrics[k] ?? '',
+            oninput: (e) => { f.biometrics[k] = e.target.value; } }))))
+          : h('p', { class: 'empty' }, 'Bitte oben zuerst das Stück auswählen.')),
+      h('div', { class: 'actions' },
+        h('button', { type: 'submit' }, existing ? 'Änderungen speichern' : 'Abschuss speichern'),
+        h('a', { href: '#/abschuesse', class: 'btnlink' }, 'Abbrechen'))));
+  }
+
+  draw();
+  loadShooters();
+  return h('div', { class: 'killpage' }, h('p', {}, h('a', { href: '#/abschuesse' }, '← Alle Abschüsse')),
+    h('h1', {}, existing ? 'Abschuss bearbeiten' : 'Abschuss eintragen'), box, h('div', { class: 'card' }, wrap));
 }
 
 /* ---------- Start ---------- */

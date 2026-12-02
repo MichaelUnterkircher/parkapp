@@ -682,7 +682,8 @@ route('GET', '/api/specialists/:id', { roles: STAFF }, async ({ env, user, param
   const extra = await env.DB.prepare('SELECT username, updated_at FROM users WHERE id = ?').bind(params.id).first();
   const { results: outings } = await env.DB.prepare(OUTING_SELECT + ' WHERE o.user_id = ? ORDER BY o.started_at DESC')
     .bind(params.id).all();
-  return json({ specialist: { ...s, ...extra }, stats: await outingStats(env, s.id), outings, now: new Date().toISOString() });
+  const { results: kills } = await env.DB.prepare(KILL_SELECT + ' WHERE k.shooter_id = ? ORDER BY k.shot_at DESC').bind(params.id).all();
+  return json({ specialist: { ...s, ...extra }, stats: await outingStats(env, s.id), outings, kills: kills.map(parseKill), now: new Date().toISOString() });
 });
 
 /* ---------- Benutzername vorname.nachname für Entnahmespezialisten ---------- */
@@ -703,3 +704,174 @@ async function freeUsername(env, first, last) {
   if (!taken.has(base)) return base;
   for (let n = 2; ; n++) if (!taken.has(base + n)) return base + n;
 }
+
+/* ---------- Abschüsse (Rotwild) ---------- */
+
+const KILL_CLASSES = [
+  ['t_hirsch', 'T-Hirsch'], ['tier', 'Tier'], ['schmaltier', 'Schmaltier'],
+  ['j_hirsch', 'J-Hirsch'], ['kalb_m', 'Kalb männlich'], ['kalb_w', 'Kalb weiblich'],
+];
+// Körpermaße je Stück: [Schlüssel, Bezeichnung, Einheit oder 'bool', Maximalwert]
+const BIO_BASE = [['gewicht', 'Gewicht aufgebrochen', 'kg', 400], ['hinterfuss', 'Hinterfußlänge', 'cm', 100], ['unterkiefer', 'Unterkieferlänge', 'mm', 500]];
+const BIOMETRICS = {
+  t_hirsch: [...BIO_BASE, ['enden_l', 'Enden links', 'Stk.', 30], ['enden_r', 'Enden rechts', 'Stk.', 30],
+    ['stange_l', 'Stangenlänge links', 'cm', 200], ['stange_r', 'Stangenlänge rechts', 'cm', 200], ['auslage', 'Auslage', 'cm', 250]],
+  j_hirsch: [...BIO_BASE, ['spiess_l', 'Spießlänge links', 'cm', 100], ['spiess_r', 'Spießlänge rechts', 'cm', 100]],
+  tier: [...BIO_BASE, ['laktierend', 'Laktierend', 'bool']],
+  schmaltier: BIO_BASE,
+  kalb_m: BIO_BASE,
+  kalb_w: BIO_BASE,
+};
+const CLASS_KEYS = KILL_CLASSES.map(([k]) => k);
+const OUTING_MARGIN_MS = 30 * 60000; // Toleranz für den Schützen-Vorschlag
+
+const KILL_SELECT = `
+  SELECT k.*, z.name AS zone_name, cm.id AS community_id, cm.name AS community_name, ci.name AS circle_name,
+         a.id AS area_id, a.name AS area_name,
+         s.first_name AS shooter_first, s.last_name AS shooter_last, s.username AS shooter_username,
+         r.first_name AS recorder_first, r.last_name AS recorder_last
+  FROM kills k
+  JOIN zones z ON z.id = k.zone_id
+  JOIN communities cm ON cm.id = z.community_id
+  JOIN circles ci ON ci.id = cm.circle_id
+  JOIN areas a ON a.id = ci.area_id
+  JOIN users s ON s.id = k.shooter_id
+  JOIN users r ON r.id = k.recorded_by`;
+
+const parseKill = (k) => k && ({ ...k, companions: JSON.parse(k.companions || '{}'), biometrics: JSON.parse(k.biometrics || '{}'), in_outing: !!k.in_outing });
+
+async function zoneInScope(env, user, zoneId) {
+  const z = await env.DB.prepare(
+    `SELECT z.id, z.community_id, ci.area_id FROM zones z JOIN communities cm ON cm.id = z.community_id
+     JOIN circles ci ON ci.id = cm.circle_id WHERE z.id = ?`
+  ).bind(zoneId).first();
+  if (!z) fail(400, 'Zone existiert nicht');
+  if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(z.area_id))
+    fail(403, 'Diese Zone liegt nicht in Ihrem Zuständigkeitsbereich');
+  return z;
+}
+
+async function outingMatch(env, userId, zoneId, atIso) {
+  const at = Date.parse(atIso);
+  const r = await env.DB.prepare(
+    `SELECT 1 FROM outings WHERE user_id = ? AND zone_id = ? AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?)`
+  ).bind(userId, zoneId, new Date(at + OUTING_MARGIN_MS).toISOString(), new Date(at - OUTING_MARGIN_MS).toISOString()).first();
+  return !!r;
+}
+
+route('GET', '/api/kills/config', { roles: ALL }, async () => json({ classes: KILL_CLASSES, biometrics: BIOMETRICS }));
+
+// Schützen-Vorschlag: wer war laut Entnahme-Protokoll zu dieser Zeit in der Zone, plus alle aus der Gemeinde
+route('GET', '/api/kills/shooters', { roles: STAFF }, async ({ env, user, url }) => {
+  const zone = await zoneInScope(env, user, id(url.searchParams.get('zone_id'), 'Zone'));
+  const at = new Date(url.searchParams.get('at') || '');
+  if (isNaN(at)) fail(400, 'Ungültiger Zeitpunkt');
+  const { results: suggested } = await env.DB.prepare(
+    `SELECT DISTINCT u.id, u.first_name, u.last_name, u.username, o.started_at, o.ended_at
+     FROM outings o JOIN users u ON u.id = o.user_id
+     WHERE o.zone_id = ? AND o.started_at <= ? AND (o.ended_at IS NULL OR o.ended_at >= ?)
+     ORDER BY u.last_name, u.first_name`
+  ).bind(zone.id, new Date(at.getTime() + OUTING_MARGIN_MS).toISOString(), new Date(at.getTime() - OUTING_MARGIN_MS).toISOString()).all();
+  const { results: community } = await env.DB.prepare(
+    `SELECT id, first_name, last_name, username FROM users
+     WHERE role = 'specialist' AND status = 'active' AND community_id = ? ORDER BY last_name, first_name`
+  ).bind(zone.community_id).all();
+  return json({ suggested, community });
+});
+
+async function readKill(env, user, body) {
+  const animal_class = body.animal_class;
+  if (!CLASS_KEYS.includes(animal_class)) fail(400, 'Bitte angeben, was erlegt wurde');
+  const shotAt = new Date(body.shot_at || '');
+  if (isNaN(shotAt)) fail(400, 'Datum und Uhrzeit fehlen');
+  if (shotAt.getTime() > Date.now() + 5 * 60000) fail(400, 'Der Zeitpunkt liegt in der Zukunft');
+  const zone = await zoneInScope(env, user, id(body.zone_id, 'Zone'));
+  const shooterId = id(body.shooter_id, 'Schütze');
+  const shooter = await env.DB.prepare("SELECT id, community_id FROM users WHERE id = ? AND role = 'specialist'").bind(shooterId).first();
+  if (!shooter) fail(400, 'Bitte einen Schützen auswählen');
+  const inOuting = await outingMatch(env, shooterId, zone.id, shotAt.toISOString());
+  if (!inOuting && shooter.community_id !== zone.community_id)
+    fail(400, 'Der Schütze gehört nicht zur Gemeinde dieser Zone und war laut Protokoll nicht dort unterwegs');
+  const shots = Number(body.shots);
+  if (!Number.isInteger(shots) || shots < 1 || shots > 30) fail(400, 'Anzahl der Schüsse ist ungültig');
+  let distance = null;
+  if (body.distance_m !== '' && body.distance_m != null) {
+    distance = Number(body.distance_m);
+    if (!Number.isInteger(distance) || distance < 1 || distance > 1000) fail(400, 'Distanz ist ungültig (1–1000 m)');
+  }
+  const companions = {};
+  for (const k of CLASS_KEYS) {
+    const n = Number(body.companions?.[k] || 0);
+    if (!Number.isInteger(n) || n < 0 || n > 200) fail(400, 'Begleitung ist ungültig');
+    if (n) companions[k] = n;
+  }
+  const biometrics = {};
+  for (const [key, label, unit, max] of BIOMETRICS[animal_class]) {
+    const v = body.biometrics?.[key];
+    if (v === '' || v == null) continue;
+    if (unit === 'bool') { biometrics[key] = !!v; continue; }
+    const n = Number(String(v).replace(',', '.'));
+    if (!isFinite(n) || n < 0 || n > max) fail(400, `${label} ist ungültig`);
+    biometrics[key] = n;
+  }
+  const lat = body.lat == null || body.lat === '' ? null : Number(body.lat);
+  const lng = body.lng == null || body.lng === '' ? null : Number(body.lng);
+  if ((lat != null && !(Math.abs(lat) <= 90)) || (lng != null && !(Math.abs(lng) <= 180))) fail(400, 'Koordinaten sind ungültig');
+  return {
+    animal_class, shot_at: shotAt.toISOString(), zone_id: zone.id, shooter_id: shooterId, in_outing: inOuting ? 1 : 0,
+    location: text(body.location, 'Ort', { max: 200 }), lat, lng, shots, distance_m: distance,
+    companions: JSON.stringify(companions), biometrics: JSON.stringify(biometrics),
+  };
+}
+
+const KILL_COLS = ['animal_class', 'shot_at', 'zone_id', 'shooter_id', 'in_outing', 'location', 'lat', 'lng', 'shots', 'distance_m', 'companions', 'biometrics'];
+
+route('POST', '/api/kills', { roles: STAFF }, async ({ env, user, body }) => {
+  const k = await readKill(env, user, body);
+  const r = await env.DB.prepare(
+    `INSERT INTO kills (${KILL_COLS.join(', ')}, recorded_by) VALUES (${KILL_COLS.map(() => '?').join(', ')}, ?)`
+  ).bind(...KILL_COLS.map((c) => k[c]), user.id).run();
+  return json({ id: r.meta.last_row_id }, 201);
+});
+
+async function killInScope(env, user, killId) {
+  const k = await env.DB.prepare(KILL_SELECT + ' WHERE k.id = ?').bind(killId).first();
+  if (!k) fail(404, 'Abschuss nicht gefunden');
+  if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(k.area_id)) fail(403, 'Keine Berechtigung');
+  return k;
+}
+
+route('PUT', '/api/kills/:id', { roles: STAFF }, async ({ env, user, body, params }) => {
+  await killInScope(env, user, params.id);
+  const k = await readKill(env, user, body);
+  await env.DB.prepare(
+    `UPDATE kills SET ${KILL_COLS.map((c) => c + ' = ?').join(', ')}, updated_at = datetime('now') WHERE id = ?`
+  ).bind(...KILL_COLS.map((c) => k[c]), params.id).run();
+  return json({ ok: true });
+});
+
+route('DELETE', '/api/kills/:id', { roles: STAFF }, async ({ env, user, params }) => {
+  await killInScope(env, user, params.id);
+  await env.DB.prepare('DELETE FROM kills WHERE id = ?').bind(params.id).run();
+  return json({ ok: true });
+});
+
+route('GET', '/api/kills/:id', { roles: STAFF }, async ({ env, user, params }) =>
+  json({ kill: parseKill(await killInScope(env, user, params.id)) }));
+
+// Liste für Ranger/Admin in einem Zeitraum
+route('GET', '/api/kills', { roles: STAFF }, async ({ env, user, url }) => {
+  const from = new Date(url.searchParams.get('from') || '');
+  const to = new Date(url.searchParams.get('to') || '');
+  if (isNaN(from) || isNaN(to) || to <= from) fail(400, 'Ungültiger Zeitraum');
+  const args = [from.toISOString(), to.toISOString()];
+  const sql = KILL_SELECT + ' WHERE k.shot_at >= ? AND k.shot_at < ?' + scopeFilter(user, args) + ' ORDER BY k.shot_at DESC';
+  const { results } = await env.DB.prepare(sql).bind(...args).all();
+  return json({ kills: results.map(parseKill) });
+});
+
+// Eigene Abschüsse des Entnahmespezialisten
+route('GET', '/api/kills/mine', { roles: ['specialist'] }, async ({ env, user }) => {
+  const { results } = await env.DB.prepare(KILL_SELECT + ' WHERE k.shooter_id = ? ORDER BY k.shot_at DESC').bind(user.id).all();
+  return json({ kills: results.map(parseKill) });
+});
