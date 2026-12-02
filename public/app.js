@@ -2,7 +2,7 @@
 // Parkapp – Oberfläche (ohne Framework)
 
 const $app = document.getElementById('app');
-const state = { me: null, editRanger: null, specFilter: '', specSearch: '', dayUser: '', choosingZone: false, day: null, timer: null };
+const state = { me: null, editRanger: null, specFilter: '', specSearch: '', specPlace: null, rangerArea: '', dayUser: '', choosingZone: false, day: null, timer: null };
 
 const ROLE = { admin: 'Admin', ranger: 'Ranger', specialist: 'Entnahmespezialist' };
 const STATUS = { pending: 'Wartet auf Freischaltung', active: 'Aktiv', rejected: 'Abgelehnt', inactive: 'Deaktiviert' };
@@ -413,7 +413,9 @@ function zoneRuleControl(c) {
 /* ---------- Ranger ---------- */
 
 async function viewRangers() {
-  const [{ rangers }, { areas }] = await Promise.all([api('/rangers'), api('/structure')]);
+  const [{ rangers: allRangers }, { areas }] = await Promise.all([api('/rangers'), api('/structure')]);
+  if (state.rangerArea && !areas.some((x) => String(x.id) === state.rangerArea)) state.rangerArea = '';
+  const rangers = state.rangerArea ? allRangers.filter((r) => r.area_ids.map(String).includes(state.rangerArea)) : allRangers;
   const areaName = Object.fromEntries(areas.map((a) => [a.id, a.name]));
   const ed = state.editRanger;
 
@@ -481,6 +483,12 @@ async function viewRangers() {
       h('h2', {}, ed ? `Ranger bearbeiten: ${fullName(ed)} (${ed.username})` : 'Neuen Ranger anlegen'),
       ed ? null : h('p', { class: 'lead', style: 'margin-top:0' }, 'Der Ranger meldet sich mit Benutzername und Startpasswort an und muss danach ein eigenes Passwort festlegen.'),
       rangerForm),
+    areas.length > 1 ? h('div', { class: 'toolbar killfilter' }, h('span', {}, 'Gebiet:'), (() => {
+      const el = h('select', { onchange: (e) => { state.rangerArea = e.target.value; render(); } }, h('option', { value: '' }, 'Alle Gebiete'),
+        areas.map((x) => h('option', { value: String(x.id) }, `${x.name} (${allRangers.filter((r) => r.area_ids.includes(x.id)).length})`)));
+      el.value = state.rangerArea || '';
+      return el;
+    })(), h('span', { class: 'spacer' }), h('span', { class: 'tag' }, rangers.length === allRangers.length ? `${allRangers.length} Ranger` : `${rangers.length} von ${allRangers.length} angezeigt`)) : null,
     h('div', { class: 'card tablewrap' },
       rangers.length ? (() => {
         const actions = (r) => h('div', { class: 'actions' },
@@ -501,16 +509,45 @@ async function viewRangers() {
               r.must_change_password ? h('small', {}, 'Startpasswort noch nicht geändert') : null),
             h('td', {}, actions(r))))));
       })()
-        : h('p', { class: 'empty' }, 'Noch keine Ranger angelegt.')));
+        : h('p', { class: 'empty' }, allRangers.length ? 'Keine Ranger in diesem Gebiet.' : 'Noch keine Ranger angelegt.')));
 }
 
 /* ---------- Entnahmespezialisten ---------- */
 
 async function viewSpecialists() {
   const q = state.specFilter ? `?status=${state.specFilter}` : '';
-  const { specialists: all } = await api('/specialists' + q);
+  const [{ specialists: all }, { areas }] = await Promise.all([api('/specialists' + q), api('/structure')]);
+  // Ort-Filter: Gebiet → Entnahmekreis → Gemeinde (Ranger bekommen von /structure nur ihre eigenen Gebiete)
+  const P = (state.specPlace ??= { area: '', circle: '', community: '' });
+  const circles = areas.flatMap((a) => a.circles.map((c) => ({ ...c, area_name: a.name })));
+  const comms = circles.flatMap((c) => c.communities.map((cm) => ({ ...cm, area_id: c.area_id, circle_name: c.name })));
+  // nicht mehr vorhandene Auswahl (z.B. Gebiet entzogen) verwerfen
+  if (P.area && !areas.some((a) => String(a.id) === P.area)) Object.assign(P, { area: '', circle: '', community: '' });
+  if (P.circle && !circles.some((c) => String(c.id) === P.circle)) Object.assign(P, { circle: '', community: '' });
+  if (P.community && !comms.some((c) => String(c.id) === P.community)) P.community = '';
+  const inPlace = all.filter((s) => (!P.area || String(s.area_id) === P.area) && (!P.circle || String(s.circle_id) === P.circle) &&
+    (!P.community || String(s.community_id) === P.community));
   const needle = state.specSearch.trim().toLowerCase();
-  const specialists = needle ? all.filter((s) => [fullName(s), s.email, s.phone, s.community_name, s.username].join(' ').toLowerCase().includes(needle)) : all;
+  const specialists = needle ? inPlace.filter((s) => [fullName(s), s.email, s.phone, s.community_name, s.username].join(' ').toLowerCase().includes(needle)) : inPlace;
+  const cnt = (key, id) => all.filter((s) => s[key] === id).length;
+  const placeSel = (key, label, items, countKey, reset) => {
+    const el = h('select', { 'aria-label': label, onchange: (e) => { P[key] = e.target.value; reset.forEach((r) => (P[r] = '')); render(); } },
+      h('option', { value: '' }, label), items.map((it) => h('option', { value: String(it.id) }, `${it.label} (${cnt(countKey, it.id)})`)));
+    el.value = P[key];
+    return el;
+  };
+  const areaSel = areas.length > 1
+    ? placeSel('area', 'Alle Gebiete', areas.map((a) => ({ id: a.id, label: a.name })), 'area_id', ['circle', 'community']) : null;
+  const circleSel = placeSel('circle', 'Alle Entnahmekreise',
+    circles.filter((c) => !P.area || String(c.area_id) === P.area).map((c) => ({ id: c.id, label: areas.length > 1 && !P.area ? `${c.name} (${c.area_name})` : c.name })),
+    'circle_id', ['community']);
+  const commSel = placeSel('community', 'Alle Gemeinden',
+    comms.filter((c) => (!P.area || String(c.area_id) === P.area) && (!P.circle || String(c.circle_id) === P.circle))
+      .sort((a, b) => a.name.localeCompare(b.name)).map((c) => ({ id: c.id, label: c.name })),
+    'community_id', []);
+  const placeActive = [P.area, P.circle, P.community].filter(Boolean).length;
+  const resetBtn = placeActive || needle || state.specFilter ? h('button', { type: 'button', class: 'small ghost', onclick: () => {
+    state.specPlace = { area: '', circle: '', community: '' }; state.specSearch = ''; state.specFilter = ''; render(); } }, 'Filter zurücksetzen') : null;
   const search = h('input', { type: 'search', placeholder: 'Name, E-Mail, Telefon, Gemeinde …', value: state.specSearch, style: 'min-width:220px',
     oninput: (e) => { state.specSearch = e.target.value; clearTimeout(state.searchT); state.searchT = setTimeout(async () => { await render(); const el = document.querySelector('input[type=search]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 250); } });
   const setStatus = async (s, status, question) => {
@@ -525,7 +562,15 @@ async function viewSpecialists() {
   return h('div', {},
     h('h1', {}, 'Entnahmespezialisten'),
     state.me.role === 'ranger' ? h('p', { class: 'lead' }, 'Angezeigt werden die Entnahmespezialisten in deinem Zuständigkeitsbereich.') : null,
-    h('div', { class: 'toolbar' }, search, h('span', {}, 'Status:'), filter, h('span', { class: 'spacer' }), h('span', { class: 'tag' }, `${specialists.length} Einträge`)),
+    (() => {
+      const info = h('span', { class: 'tag' }, specialists.length === all.length ? `${all.length} Einträge` : `${specialists.length} von ${all.length} angezeigt`);
+      if (!isMobile()) return h('div', { class: 'toolbar killfilter' }, search, h('span', {}, 'Status:'), filter, areaSel, circleSel, commSel, resetBtn, h('span', { class: 'spacer' }), info);
+      const active = placeActive + (needle ? 1 : 0) + (state.specFilter ? 1 : 0);
+      return [fold('specfilter', [h('b', {}, 'Filter'), active ? h('span', { class: 'badge active' }, `${active} aktiv`) : null],
+        h('div', { class: 'killfilter mobilefilter' }, h('div', { class: 'wide' }, search), field('Status', filter), areaSel ? field('Gebiet', areaSel) : null,
+          field('Entnahmekreis', circleSel), field('Gemeinde', commSel), resetBtn), { cls: 'filterfold', open: !!active }),
+        h('div', { class: 'toolbar' }, info)];
+    })(),
     h('div', { class: 'card tablewrap' },
       specialists.length ? (() => {
         const actions = (s) => h('div', { class: 'actions' },
