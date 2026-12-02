@@ -232,3 +232,15 @@ td.price { white-space: nowrap; } td.price small { white-space: normal; max-widt
 table.bioedit input, table.bioedit select { padding: .35rem .45rem; width: 100%; }
 table.bioedit td:nth-child(1) { min-width: 200px; }
 table.bioedit td { vertical-align: middle; }
+
+/* Filter in der Abschuss-Liste */
+button.chip { font: inherit; font-size: .9rem; cursor: pointer; color: var(--ink); }
+button.chip:hover { border-color: var(--green-2); background: #fff; }
+button.chip.on { background: var(--green-2); border-color: var(--green-2); color: #fff; }
+button.chip.on b { background: #fff; color: var(--green); }
+button.chip.wrong.on { background: var(--red); border-color: var(--red); }
+button.chip.wrong.on b { color: var(--red); }
+.killfilter select, .killfilter input { padding: .35rem .55rem; }
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable:hover, th.sortable.active { color: var(--green-2); }
+th.sortable .arrow { font-size: .75rem; opacity: .7; }

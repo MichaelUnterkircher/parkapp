@@ -36,7 +36,7 @@ Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/T
   - **Fehlabschuss** (Häkchen): wird in der Liste rot markiert und mit dem erhöhten Preis berechnet
   - **Preis**: wird aus „Gewicht aufgebrochen“ × Preis je kg + MwSt berechnet und beim Speichern festgehalten
   - Körpermaße je nach Stück: alle – Gewicht aufgebrochen (kg), Hinterfußlänge (cm), Unterkieferlänge (mm); T-Hirsch zusätzlich Enden links/rechts, Stangenlänge links/rechts, Auslage; J-Hirsch Spießlänge links/rechts; Tier „laktierend“. Der Admin kann die Felder je Wildart unter **Einstellungen → Körpermaße je Wildart** ändern, hinzufügen, entfernen und sortieren (Zahl mit Einheit und Maximalwert oder Ja/Nein). „Gewicht“ bleibt Pflichtfeld für den Preis; „Standard wiederherstellen“ setzt die Vorgabe zurück.
-- Liste je Jahr mit Zählern je Klasse; Bearbeiten und Löschen möglich.
+- Liste je Jahr mit Zählern je Klasse; Bearbeiten und Löschen möglich. **Filtern** per Klick auf die Kästchen oben (mehrere Klassen kombinierbar, „Fehlabschüsse“, „Gesamt“ = alle), zusätzlich nach Zone, Schütze und Suchtext; **Sortieren** per Klick auf die Spaltenüberschrift. Die Summe richtet sich nach dem Filter.
 - **Schütze** sieht seine Abschüsse auf der Startseite unter „Meine Abschüsse“; Ranger sehen sie auch auf der Detailseite des Entnahmespezialisten.
 
 ## Excel-Export

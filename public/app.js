@@ -975,11 +975,19 @@ function counter(value, onChange, min = 0) {
     h('button', { type: 'button', class: 'small', onclick: () => onChange(value + 1) }, '+'));
 }
 
-function killTable(kills, { showShooter = true, editable = false } = {}) {
+const KILL_SORT = { Datum: 'date', Stück: 'class', Zone: 'zone', Schütze: 'shooter', Ort: 'place', 'Schüsse / Distanz': 'shots', Preis: 'price' };
+function killTable(kills, { showShooter = true, editable = false, sort = null } = {}) {
   if (!kills.length) return h('p', { class: 'empty' }, 'Keine Abschüsse.');
+  const th = (t) => {
+    const key = KILL_SORT[t];
+    if (!sort || !key) return h('th', {}, t);
+    const active = sort.key === key;
+    return h('th', { class: 'sortable' + (active ? ' active' : ''), title: 'Sortieren', onclick: () => sort.onSort(key) },
+      t, h('span', { class: 'arrow' }, active ? (sort.dir > 0 ? ' ▲' : ' ▼') : ' ↕'));
+  };
   return h('table', {},
     h('thead', {}, h('tr', {}, ['Datum', 'Stück', 'Zone', showShooter && 'Schütze', 'Ort', 'Schüsse / Distanz', 'Begleitung', 'Körpermaße', 'Preis', editable && '']
-      .filter((t) => t !== false).map((t) => h('th', {}, t)))),
+      .filter((t) => t !== false).map(th))),
     h('tbody', {}, kills.map((k) => h('tr', { class: k.wrong_kill ? 'wrongrow' : null },
       h('td', {}, new Date(k.shot_at).toLocaleDateString('de-DE', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric' }), h('small', {}, fmtTime(k.shot_at) + ' Uhr')),
       h('td', {}, h('b', {}, classLabel(k.animal_class)), k.wrong_kill ? h('span', { class: 'badge wrong' }, 'Fehlabschuss') : null),
@@ -1013,17 +1021,52 @@ async function viewKills() {
   yearSel.value = state.killYear;
   const counts = {};
   for (const k of kills) counts[k.animal_class] = (counts[k.animal_class] || 0) + 1;
+
+  // Filter (Klick auf die Kästchen oben, Zone, Schütze, Ort) und Sortierung (Klick auf Spaltenkopf)
+  const F = (state.killFilter ??= { classes: [], wrong: false, zone: '', shooter: '', q: '' });
+  const S = (state.killSort ??= { key: 'date', dir: -1 });
+  const toggleClass = (c) => { F.classes = F.classes.includes(c) ? F.classes.filter((x) => x !== c) : [...F.classes, c]; render(); };
+  const anyFilter = F.classes.length || F.wrong || F.zone || F.shooter || F.q;
+  const needle = F.q.trim().toLowerCase();
+  const shown = kills.filter((k) =>
+    (!F.classes.length || F.classes.includes(k.animal_class)) && (!F.wrong || k.wrong_kill) &&
+    (!F.zone || String(k.zone_id) === F.zone) && (!F.shooter || String(k.shooter_id) === F.shooter) &&
+    (!needle || `${k.location} ${k.zone_name} ${k.community_name} ${k.shooter_first} ${k.shooter_last}`.toLowerCase().includes(needle)));
+  const sortVal = {
+    date: (k) => k.shot_at, class: (k) => classLabel(k.animal_class), zone: (k) => k.zone_name + ' ' + k.community_name,
+    shooter: (k) => `${k.shooter_last} ${k.shooter_first}`, place: (k) => (k.location || '').toLowerCase(),
+    shots: (k) => k.shots, price: (k) => k.price_gross ?? -1,
+  }[S.key];
+  shown.sort((a, b) => { const x = sortVal(a), y = sortVal(b); return (x < y ? -1 : x > y ? 1 : 0) * S.dir || (a.shot_at < b.shot_at ? 1 : -1); });
+  const opts = (pairs) => [...new Map(pairs).entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([v, t]) => h('option', { value: v }, t));
+  const zoneSel = h('select', { onchange: (e) => { F.zone = e.target.value; render(); } }, h('option', { value: '' }, 'Alle Zonen'),
+    opts(kills.map((k) => [String(k.zone_id), `${k.zone_name} (${k.community_name})`])));
+  zoneSel.value = F.zone;
+  const shooterSel = h('select', { onchange: (e) => { F.shooter = e.target.value; render(); } }, h('option', { value: '' }, 'Alle Schützen'),
+    opts(kills.map((k) => [String(k.shooter_id), `${k.shooter_last} ${k.shooter_first}`])));
+  shooterSel.value = F.shooter;
+  const search = h('input', { type: 'search', placeholder: 'Ort, Zone, Name …', value: F.q, style: 'min-width:180px',
+    oninput: (e) => { F.q = e.target.value; clearTimeout(state.searchT); state.searchT = setTimeout(async () => { await render(); const el = document.querySelector('.killfilter input[type=search]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 300); } });
+  const chip = (label, count, { active, onclick, cls = '' }) => h('button', { type: 'button', class: `chip ${cls}${active ? ' on' : ''}`, onclick, 'aria-pressed': active ? 'true' : 'false' }, label, h('b', {}, String(count)));
+
   return h('div', {},
     h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Abschüsse'), yearSel, h('span', { class: 'spacer' }),
       h('button', { type: 'button', class: 'ghost', onclick: () => { state.exportKills = !state.exportKills; render(); } }, state.exportKills ? 'Export schließen' : 'Excel-Export'),
       h('a', { href: '#/abschuss/neu', class: 'btnlink primary' }, '+ Abschuss eintragen')),
     state.exportKills ? exportPanel({ id: 'kills', title: 'Excel-Export Abschüsse', groups: killExportGroups(), sheet: 'Abschüsse', file: 'Abschuesse',
       load: async (from, to) => (await api(`/kills?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).kills.reverse() }) : null,
-    h('div', { class: 'chips' }, KILL_CFG.classes.map(([k, label]) => h('span', { class: 'chip' }, label, h('b', {}, String(counts[k] || 0)))),
-      h('span', { class: 'chip total' }, 'Gesamt', h('b', {}, String(kills.length))),
-      h('span', { class: 'chip wrong' }, 'Fehlabschüsse', h('b', {}, String(kills.filter((k) => k.wrong_kill).length))),
-      h('span', { class: 'chip total' }, 'Summe', h('b', {}, euro(kills.reduce((t, k) => t + (k.price_gross || 0), 0))))),
-    h('div', { class: 'card tablewrap' }, killTable(kills, { editable: true })));
+    h('div', { class: 'chips' },
+      KILL_CFG.classes.map(([k, label]) => chip(label, counts[k] || 0, { active: F.classes.includes(k), onclick: () => toggleClass(k) })),
+      chip('Gesamt', kills.length, { active: !anyFilter, cls: 'total', onclick: () => { state.killFilter = { classes: [], wrong: false, zone: '', shooter: '', q: '' }; render(); } }),
+      chip('Fehlabschüsse', kills.filter((k) => k.wrong_kill).length, { active: F.wrong, cls: 'wrong', onclick: () => { F.wrong = !F.wrong; render(); } })),
+    h('div', { class: 'toolbar killfilter' }, zoneSel, shooterSel, search,
+      anyFilter ? h('button', { type: 'button', class: 'small ghost', onclick: () => { state.killFilter = { classes: [], wrong: false, zone: '', shooter: '', q: '' }; render(); } }, 'Filter zurücksetzen') : null,
+      h('span', { class: 'spacer' }),
+      h('span', { class: 'tag' }, anyFilter ? `${shown.length} von ${kills.length} angezeigt` : `${kills.length} Abschüsse`),
+      h('span', { class: 'chip total' }, 'Summe', h('b', {}, euro(shown.reduce((t, k) => t + (k.price_gross || 0), 0))))),
+    h('div', { class: 'card tablewrap' }, shown.length || !kills.length
+      ? killTable(shown, { editable: true, sort: { ...S, onSort: (key) => { S.dir = S.key === key ? -S.dir : key === 'date' || key === 'price' || key === 'shots' ? -1 : 1; S.key = key; render(); } } })
+      : h('p', { class: 'empty' }, 'Keine Abschüsse für diese Filter.')));
 }
 
 async function viewKillForm(killId) {
