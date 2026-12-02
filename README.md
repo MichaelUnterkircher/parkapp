@@ -9,7 +9,7 @@ Läuft komplett auf Cloudflare (Worker + D1-Datenbank + statische Oberfläche).
 |---|---|---|
 | **Admin** | Benutzername + Passwort | Gebiete → Entnahmekreise → Entnahmegemeinden → Zonen anlegen/umbenennen/löschen; Ranger anlegen, Zuständigkeitsbereich (Gebiete) zuweisen, deaktivieren, Passwort zurücksetzen; alle Entnahmespezialisten sehen und freischalten |
 | **Ranger** | Benutzername + Startpasswort vom Admin → muss bei der ersten Anmeldung ein eigenes Passwort setzen | Eigenen Zuständigkeitsbereich sehen; Entnahmespezialisten **in seinem Bereich** freischalten, ablehnen, deaktivieren |
-| **Entnahmespezialist** | Registriert sich selbst (Vorname, Nachname, E-Mail, Telefon, Geburtsdatum, Entnahmegemeinde, Passwort); Anmeldung mit E-Mail | Nach Freischaltung durch einen Ranger/Admin: eigene Daten und Gemeinde sehen, Telefonnummer und Passwort ändern |
+| **Entnahmespezialist** | Registriert sich selbst (Vorname, Nachname, E-Mail, Telefon, Geburtsdatum, Entnahmegemeinde, Passwort). Benutzername wird automatisch `vorname.nachname` (Umlaute → ae/oe/ue, Gleichnamige → `vorname.nachname2`); Anmeldung mit Benutzername oder E-Mail | Nach Freischaltung durch einen Ranger/Admin: eigene Daten und Gemeinde sehen, Telefonnummer und Passwort ändern |
 
 Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/Taufers** (Entnahmekreise) → **Stilfs, Prad, Glurns, Taufers** (Entnahmegemeinden) → **Zone Prad, Zone Lichtenberg** (Zonen der Gemeinde Prad). Zonen legt der Admin pro Entnahmegemeinde an.
 

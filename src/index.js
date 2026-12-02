@@ -326,17 +326,20 @@ route('POST', '/api/register', {}, async ({ env, body }) => {
   };
   const comm = await env.DB.prepare('SELECT id FROM communities WHERE id = ?').bind(data.community_id).first();
   if (!comm) fail(400, 'Entnahmegemeinde existiert nicht');
+  if (await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(data.email).first())
+    fail(409, 'Mit dieser E-Mail ist bereits jemand registriert');
+  const uname = await freeUsername(env, data.first_name, data.last_name);
   try {
     await env.DB.prepare(
-      `INSERT INTO users (role, email, password_hash, first_name, last_name, phone, birth_date, community_id, status)
-       VALUES ('specialist', ?, ?, ?, ?, ?, ?, ?, 'pending')`
-    ).bind(data.email, await hashPassword(data.password), data.first_name, data.last_name,
+      `INSERT INTO users (role, username, email, password_hash, first_name, last_name, phone, birth_date, community_id, status)
+       VALUES ('specialist', ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
+    ).bind(uname, data.email, await hashPassword(data.password), data.first_name, data.last_name,
       data.phone, data.birth_date, data.community_id).run();
   } catch (e) {
-    if (isConstraint(e, 'UNIQUE')) fail(409, 'Mit dieser E-Mail ist bereits jemand registriert');
+    if (isConstraint(e, 'UNIQUE')) fail(409, 'Registrierung fehlgeschlagen, bitte erneut versuchen');
     throw e;
   }
-  return json({ ok: true }, 201);
+  return json({ ok: true, username: uname }, 201);
 });
 
 /* ---------- Struktur: Gebiete / Entnahmekreise / Entnahmegemeinden ---------- */
@@ -484,7 +487,7 @@ route('POST', '/api/rangers/:id/reset-password', { roles: ADMIN }, async ({ env,
 /* ---------- Entnahmespezialisten (Admin: alle, Ranger: eigener Bereich) ---------- */
 
 const SPECIALIST_SELECT = `
-  SELECT u.id, u.first_name, u.last_name, u.email, u.phone, u.birth_date, u.status, u.created_at,
+  SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.birth_date, u.status, u.created_at,
          cm.id AS community_id, cm.name AS community_name, ci.name AS circle_name, a.id AS area_id, a.name AS area_name
   FROM users u
   JOIN communities cm ON cm.id = u.community_id
@@ -681,3 +684,22 @@ route('GET', '/api/specialists/:id', { roles: STAFF }, async ({ env, user, param
     .bind(params.id).all();
   return json({ specialist: { ...s, ...extra }, stats: await outingStats(env, s.id), outings, now: new Date().toISOString() });
 });
+
+/* ---------- Benutzername vorname.nachname für Entnahmespezialisten ---------- */
+
+function namePart(s) {
+  return String(s).toLowerCase()
+    .replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'x';
+}
+
+// vorname.nachname, bei Gleichnamigen vorname.nachname2, …3 usw.
+async function freeUsername(env, first, last) {
+  const base = `${namePart(first)}.${namePart(last)}`.slice(0, 36);
+  const { results } = await env.DB.prepare("SELECT username FROM users WHERE username = ? OR username LIKE ? || '%'")
+    .bind(base, base).all();
+  const taken = new Set(results.map((r) => r.username));
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) if (!taken.has(base + n)) return base + n;
+}

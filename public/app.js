@@ -162,7 +162,7 @@ async function viewRegister() {
 
   const f = form({}, async (fd) => {
     if (val(fd, 'password') !== val(fd, 'password2')) throw new Error('Die Passwörter stimmen nicht überein');
-    await api('/register', {
+    const res = await api('/register', {
       method: 'POST', body: {
         first_name: val(fd, 'first_name'), last_name: val(fd, 'last_name'), email: val(fd, 'email'),
         phone: val(fd, 'phone'), birth_date: val(fd, 'birth_date'), community_id: Number(val(fd, 'community_id')),
@@ -170,7 +170,8 @@ async function viewRegister() {
       },
     });
     f.replaceWith(h('div', { class: 'msg ok' },
-      'Vielen Dank! Ihre Registrierung ist eingegangen. Sobald ein Ranger Ihr Konto freigeschaltet hat, können Sie sich mit Ihrer E-Mail-Adresse anmelden.'));
+      'Vielen Dank! Ihre Registrierung ist eingegangen. Ihr Benutzername lautet ', h('b', {}, res.username),
+      '. Sobald ein Ranger Ihr Konto freigeschaltet hat, können Sie sich damit (oder mit Ihrer E-Mail-Adresse) anmelden.'));
   },
     h('div', { class: 'row' },
       field('Vorname', h('input', { name: 'first_name', required: true, autocomplete: 'given-name' })),
@@ -482,7 +483,7 @@ async function viewSpecialists() {
       specialists.length ? h('table', {},
         h('thead', {}, h('tr', {}, ['Name', 'Kontakt', 'Geburtsdatum', 'Entnahmegemeinde', 'Status', ''].map((t) => h('th', {}, t)))),
         h('tbody', {}, specialists.map((s) => h('tr', {},
-          h('td', {}, h('a', { href: `#/spezialist/${s.id}`, class: 'namelink' }, fullName(s)), h('small', {}, 'registriert ' + fmtDate(s.created_at))),
+          h('td', {}, h('a', { href: `#/spezialist/${s.id}`, class: 'namelink' }, fullName(s)), h('small', {}, (s.username ? s.username + ' · ' : '') + 'registriert ' + fmtDate(s.created_at))),
           h('td', {}, h('a', { href: 'mailto:' + s.email }, s.email), h('small', {}, h('a', { href: 'tel:' + s.phone.replace(/[^+0-9]/g, '') }, s.phone))),
           h('td', {}, fmtDate(s.birth_date)),
           h('td', {}, s.community_name, h('small', {}, `${s.circle_name} · ${s.area_name}`)),
