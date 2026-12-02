@@ -917,8 +917,12 @@ route('PUT', '/api/kills/:id', { roles: STAFF }, async ({ env, user, body, param
 });
 
 route('DELETE', '/api/kills/:id', { roles: STAFF }, async ({ env, user, params }) => {
-  await killInScope(env, user, params.id);
-  await env.DB.prepare('DELETE FROM kills WHERE id = ?').bind(params.id).run();
+  const k = await killInScope(env, user, params.id);
+  // verknüpfte Schussmeldung wird mit dem Abschuss entfernt
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM kills WHERE id = ?').bind(params.id),
+    ...(k.shot_report_id ? [env.DB.prepare('DELETE FROM shot_reports WHERE id = ?').bind(k.shot_report_id)] : []),
+  ]);
   return json({ ok: true });
 });
 

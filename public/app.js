@@ -1290,7 +1290,7 @@ function killActions(k) {
   return h('div', { class: 'actions' },
     h('a', { href: `#/abschuss/${k.id}`, class: 'btnlink' }, 'Bearbeiten'),
     h('button', { class: 'small danger', onclick: async () => {
-      if (!confirm(`Abschuss „${classLabel(k.animal_class)}“ vom ${fmtDateTime(k.shot_at)} wirklich löschen?`)) return;
+      if (!confirm(`Abschuss „${classLabel(k.animal_class)}“ vom ${fmtDateTime(k.shot_at)} wirklich löschen?${k.shot_report_id ? '\nDie zugehörige Schussmeldung wird ebenfalls entfernt.' : ''}`)) return;
       try { await api(`/kills/${k.id}`, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); }
     } }, 'Löschen'));
 }
