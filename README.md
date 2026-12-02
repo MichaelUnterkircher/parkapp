@@ -13,6 +13,16 @@ Läuft komplett auf Cloudflare (Worker + D1-Datenbank + statische Oberfläche).
 
 Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/Taufers** (Entnahmekreise) → **Stilfs, Prad, Glurns, Taufers** (Entnahmegemeinden) → **Zone Prad, Zone Lichtenberg** (Zonen der Gemeinde Prad). Zonen legt der Admin pro Entnahmegemeinde an.
 
+## Entnahme (Start / Ende)
+
+- **Entnahmespezialist:** Startseite „Entnahme“ → **Entnahme starten** → Zone wählen → **Entnahme beenden**. Gespeichert werden Zone, Beginn und Ende.
+- **Ranger / Admin:** Seite „Entnahmen“ mit **Jetzt unterwegs** (nach Zonen, aktualisiert sich jede Minute) und **Tagesübersicht** für jeden beliebigen Tag (wer, welche Zone, Beginn, Ende, Dauer). Ranger sehen nur ihr Gebiet.
+- **Zonenwechsel pro Entnahmekreis** (Ranger unter „Mein Gebiet“, Admin unter „Gebiete“, mit Bestätigungsfenster):
+  - *Zone kann nicht gewechselt werden* – eine Zone pro Tag, Wechsel erst am nächsten Tag
+  - *Zu Mittag wechseln* – Vormittag (bis 12:00) und Nachmittag je eine eigene Zone
+  - *Beliebig wechseln* – Zonen beliebig oft am Tag (Standard)
+  - Zeiten gelten in der Zeitzone Europe/Rome.
+
 ## Betrieb auf Cloudflare
 
 - **Adresse:** https://parkapp.michael-unterkircher.workers.dev
