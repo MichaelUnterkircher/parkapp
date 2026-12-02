@@ -1,0 +1,520 @@
+// Parkapp – Cloudflare Worker (API) + statische Oberfläche aus /public
+// Rollen: admin, ranger, specialist (Entnahmespezialist)
+
+const PBKDF2_ITERATIONS = 100000; // Maximum, das Workers für PBKDF2 erlaubt
+const SESSION_DAYS = 14;
+const ALL = ['admin', 'ranger', 'specialist'];
+const STAFF = ['admin', 'ranger'];
+const ADMIN = ['admin'];
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    try {
+      return await handleApi(request, env, url);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      console.error(e);
+      return json({ error: 'Interner Fehler' }, 500);
+    }
+  },
+};
+
+/* ---------- Hilfsfunktionen ---------- */
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const fail = (status, message) => { throw new HttpError(status, message); };
+
+function json(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
+  });
+}
+
+async function readJson(request) {
+  if (!(request.headers.get('content-type') || '').includes('application/json')) fail(415, 'JSON erwartet');
+  let body;
+  try { body = await request.json(); } catch { fail(400, 'Ungültiges JSON'); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Ungültige Anfrage');
+  return body;
+}
+
+function text(v, label, { required = true, max = 100, min = 1 } = {}) {
+  const s = typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
+  if (!s) { if (required) fail(400, `${label} fehlt`); return null; }
+  if (s.length < min) fail(400, `${label} ist zu kurz`);
+  if (s.length > max) fail(400, `${label} ist zu lang`);
+  return s;
+}
+function email(v, { required = true } = {}) {
+  const s = text(v, 'E-Mail', { required, max: 200 });
+  if (s == null) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) fail(400, 'E-Mail ist ungültig');
+  return s.toLowerCase();
+}
+function phone(v, { required = true } = {}) {
+  const s = text(v, 'Telefonnummer', { required, max: 30 });
+  if (s == null) return null;
+  if (!/^\+?[0-9 ()\/.-]{6,30}$/.test(s)) fail(400, 'Telefonnummer ist ungültig');
+  return s;
+}
+function birthDate(v) {
+  const s = text(v, 'Geburtsdatum', { max: 10 });
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  const d = m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (!d || d.getUTCDate() !== +m[3] || d.getUTCMonth() !== +m[2] - 1) fail(400, 'Geburtsdatum ist ungültig');
+  const age = (Date.now() - d.getTime()) / (365.25 * 864e5);
+  if (age < 16 || age > 110) fail(400, 'Geburtsdatum ist nicht plausibel');
+  return s;
+}
+function username(v) {
+  const s = text(v, 'Benutzername', { max: 40, min: 3 }).toLowerCase();
+  if (!/^[a-z0-9._-]+$/.test(s)) fail(400, 'Benutzername: nur Buchstaben a–z, Ziffern, Punkt, Binde- und Unterstrich');
+  return s;
+}
+function password(v, label = 'Passwort') {
+  if (typeof v !== 'string' || v.length < 8) fail(400, `${label} muss mindestens 8 Zeichen haben`);
+  if (v.length > 200) fail(400, `${label} ist zu lang`);
+  return v;
+}
+function id(v, label) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) fail(400, `${label} ist ungültig`);
+  return n;
+}
+function idList(v, label) {
+  if (!Array.isArray(v)) fail(400, `${label} fehlt`);
+  return [...new Set(v.map((x) => id(x, label)))];
+}
+
+const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+async function pbkdf2(pw, salt, iterations) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, key, 256));
+}
+async function hashPassword(pw) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${b64(salt)}$${b64(await pbkdf2(pw, salt, PBKDF2_ITERATIONS))}`;
+}
+async function verifyPassword(pw, stored) {
+  const [alg, iter, salt, hash] = String(stored).split('$');
+  if (alg !== 'pbkdf2') return false;
+  const a = await pbkdf2(pw, unb64(salt), Number(iter));
+  const b = unb64(hash);
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+const sha256 = async (s) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+
+function isConstraint(e, kind) {
+  return String(e?.message || e).includes(kind);
+}
+
+/* ---------- Sessions ---------- */
+
+function getCookie(request, name) {
+  const c = request.headers.get('cookie') || '';
+  for (const part of c.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return v.join('=');
+  }
+  return null;
+}
+function sessionCookie(url, token, maxAge) {
+  const secure = url.protocol === 'https:' ? '; Secure' : '';
+  return `sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+}
+async function currentUser(request, env) {
+  const token = getCookie(request, 'sid');
+  if (!token) return null;
+  return await env.DB.prepare(
+    `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'active'`
+  ).bind(await sha256(token), Date.now()).first();
+}
+async function createSession(env, url, userId) {
+  const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()),
+    env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+      .bind(await sha256(token), userId, Date.now() + SESSION_DAYS * 864e5),
+  ]);
+  return sessionCookie(url, token, SESSION_DAYS * 86400);
+}
+
+/* ---------- Router ---------- */
+
+const routes = [];
+function route(method, path, opts, handler) {
+  const keys = [];
+  const re = new RegExp('^' + path.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '(\\d+)'; }) + '$');
+  routes.push({ method, re, keys, opts, handler });
+}
+
+async function handleApi(request, env, url) {
+  if (!['GET', 'HEAD'].includes(request.method)) {
+    const origin = request.headers.get('origin');
+    if (origin && origin !== url.origin) fail(403, 'Ungültige Herkunft');
+  }
+  for (const r of routes) {
+    if (r.method !== request.method) continue;
+    const m = url.pathname.match(r.re);
+    if (!m) continue;
+    const ctx = { request, env, url, params: {} };
+    r.keys.forEach((k, i) => (ctx.params[k] = Number(m[i + 1])));
+    if (r.opts.roles) {
+      ctx.user = await currentUser(request, env);
+      if (!ctx.user) fail(401, 'Nicht angemeldet');
+      if (ctx.user.must_change_password && !r.opts.duringPasswordChange) fail(403, 'Bitte zuerst das Passwort ändern');
+      if (!r.opts.roles.includes(ctx.user.role)) fail(403, 'Keine Berechtigung');
+    }
+    if (['POST', 'PUT', 'PATCH'].includes(request.method)) ctx.body = await readJson(request);
+    return await r.handler(ctx);
+  }
+  fail(404, 'Nicht gefunden');
+}
+
+/* ---------- Daten-Abfragen ---------- */
+
+async function rangerAreaIds(env, userId) {
+  const { results } = await env.DB.prepare('SELECT area_id FROM ranger_areas WHERE user_id = ?').bind(userId).all();
+  return results.map((r) => r.area_id);
+}
+
+async function loadStructure(env, areaIds = null) {
+  const [areas, circles, communities, counts, zones] = await env.DB.batch([
+    env.DB.prepare('SELECT id, name FROM areas ORDER BY name'),
+    env.DB.prepare('SELECT id, area_id, name FROM circles ORDER BY name'),
+    env.DB.prepare('SELECT id, circle_id, name FROM communities ORDER BY name'),
+    env.DB.prepare(`SELECT community_id, status, COUNT(*) AS n FROM users
+                    WHERE role = 'specialist' GROUP BY community_id, status`),
+    env.DB.prepare('SELECT id, community_id, name FROM zones ORDER BY name'),
+  ]);
+  const byComm = {};
+  for (const z of zones.results) (byComm[z.community_id] ??= []).push(z);
+  const cnt = {};
+  for (const r of counts.results) (cnt[r.community_id] ??= {})[r.status] = r.n;
+  const byCircle = {};
+  for (const c of communities.results)
+    (byCircle[c.circle_id] ??= []).push({ ...c, zones: byComm[c.id] || [], specialists_active: cnt[c.id]?.active || 0, specialists_pending: cnt[c.id]?.pending || 0 });
+  const byArea = {};
+  for (const c of circles.results) (byArea[c.area_id] ??= []).push({ ...c, communities: byCircle[c.id] || [] });
+  return areas.results
+    .filter((a) => !areaIds || areaIds.includes(a.id))
+    .map((a) => ({ ...a, circles: byArea[a.id] || [] }));
+}
+
+async function publicUser(env, u) {
+  const out = {
+    id: u.id, role: u.role, username: u.username, email: u.email,
+    first_name: u.first_name, last_name: u.last_name, phone: u.phone, birth_date: u.birth_date,
+    status: u.status, must_change_password: !!u.must_change_password,
+  };
+  if (u.role === 'specialist') {
+    out.community = await env.DB.prepare(
+      `SELECT cm.id, cm.name, ci.name AS circle_name, a.name AS area_name
+       FROM communities cm JOIN circles ci ON ci.id = cm.circle_id JOIN areas a ON a.id = ci.area_id
+       WHERE cm.id = ?`
+    ).bind(u.community_id).first();
+  }
+  if (u.role === 'ranger') {
+    const { results } = await env.DB.prepare(
+      'SELECT a.id, a.name FROM ranger_areas ra JOIN areas a ON a.id = ra.area_id WHERE ra.user_id = ? ORDER BY a.name'
+    ).bind(u.id).all();
+    out.areas = results;
+  }
+  return out;
+}
+
+/* ---------- Ersteinrichtung ---------- */
+
+route('GET', '/api/setup', {}, async ({ env }) => {
+  const admin = await env.DB.prepare("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").first();
+  return json({ needed: !admin });
+});
+
+route('POST', '/api/setup', {}, async ({ env, body }) => {
+  const token = typeof body.token === 'string' ? body.token.trim() : '';
+  const stored = await env.DB.prepare("SELECT value FROM settings WHERE key = 'setup_token_hash'").first();
+  const valid = token && ((env.SETUP_TOKEN && token === env.SETUP_TOKEN) || (stored && (await sha256(token)) === stored.value));
+  if (!env.SETUP_TOKEN && !stored) fail(503, 'Kein Einrichtungs-Code konfiguriert');
+  if (!valid) fail(403, 'Einrichtungs-Code ist falsch');
+  const admin = await env.DB.prepare("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").first();
+  if (admin) fail(409, 'Es gibt bereits einen Admin');
+  await env.DB.prepare(
+    `INSERT INTO users (role, username, password_hash, first_name, last_name, email)
+     VALUES ('admin', ?, ?, ?, ?, ?)`
+  ).bind(username(body.username), await hashPassword(password(body.password)),
+    text(body.first_name, 'Vorname'), text(body.last_name, 'Nachname'), email(body.email, { required: false })).run();
+  await env.DB.prepare("DELETE FROM settings WHERE key = 'setup_token_hash'").run(); // Code ist nur einmal gültig
+  return json({ ok: true }, 201);
+});
+
+/* ---------- Anmeldung ---------- */
+
+route('POST', '/api/login', {}, async ({ env, url, body }) => {
+  const login = text(body.login, 'Benutzername / E-Mail', { max: 200 }).toLowerCase();
+  const pw = typeof body.password === 'string' ? body.password : '';
+  const u = await env.DB.prepare('SELECT * FROM users WHERE username = ? OR email = ?').bind(login, login).first();
+  const ok = u ? await verifyPassword(pw, u.password_hash) : (await hashPassword('dummy'), false);
+  if (!ok) fail(401, 'Anmeldedaten sind falsch');
+  if (u.status === 'pending') fail(403, 'Ihr Konto wartet noch auf die Freischaltung durch einen Ranger.');
+  if (u.status === 'rejected') fail(403, 'Ihre Registrierung wurde abgelehnt.');
+  if (u.status === 'inactive') fail(403, 'Ihr Konto ist deaktiviert.');
+  const cookie = await createSession(env, url, u.id);
+  return json({ user: await publicUser(env, u) }, 200, { 'set-cookie': cookie });
+});
+
+route('POST', '/api/logout', {}, async ({ env, url, request }) => {
+  const token = getCookie(request, 'sid');
+  if (token) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
+  return json({ ok: true }, 200, { 'set-cookie': sessionCookie(url, '', 0) });
+});
+
+route('GET', '/api/me', { roles: ALL, duringPasswordChange: true }, async ({ env, user }) =>
+  json({ user: await publicUser(env, user) }));
+
+route('POST', '/api/me/password', { roles: ALL, duringPasswordChange: true }, async ({ env, url, user, body }) => {
+  if (!(await verifyPassword(String(body.current ?? ''), user.password_hash))) fail(400, 'Aktuelles Passwort ist falsch');
+  const pw = password(body.new, 'Neues Passwort');
+  if (pw === body.current) fail(400, 'Das neue Passwort muss sich vom alten unterscheiden');
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = datetime('now') WHERE id = ?")
+      .bind(await hashPassword(pw), user.id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+  ]);
+  const cookie = await createSession(env, url, user.id); // andere Geräte werden abgemeldet
+  return json({ ok: true }, 200, { 'set-cookie': cookie });
+});
+
+route('PUT', '/api/me', { roles: ALL }, async ({ env, user, body }) => {
+  const ph = phone(body.phone, { required: user.role === 'specialist' });
+  await env.DB.prepare("UPDATE users SET phone = ?, updated_at = datetime('now') WHERE id = ?").bind(ph, user.id).run();
+  return json({ ok: true });
+});
+
+/* ---------- Registrierung Entnahmespezialisten ---------- */
+
+route('GET', '/api/public/communities', {}, async ({ env }) => {
+  const { results } = await env.DB.prepare(
+    `SELECT cm.id, cm.name, ci.name AS circle_name, a.name AS area_name
+     FROM communities cm JOIN circles ci ON ci.id = cm.circle_id JOIN areas a ON a.id = ci.area_id
+     ORDER BY a.name, ci.name, cm.name`
+  ).all();
+  return json({ communities: results });
+});
+
+route('POST', '/api/register', {}, async ({ env, body }) => {
+  if (body.consent !== true) fail(400, 'Bitte der Datenverarbeitung zustimmen');
+  const data = {
+    first_name: text(body.first_name, 'Vorname'),
+    last_name: text(body.last_name, 'Nachname'),
+    email: email(body.email),
+    phone: phone(body.phone),
+    birth_date: birthDate(body.birth_date),
+    community_id: id(body.community_id, 'Entnahmegemeinde'),
+    password: password(body.password),
+  };
+  const comm = await env.DB.prepare('SELECT id FROM communities WHERE id = ?').bind(data.community_id).first();
+  if (!comm) fail(400, 'Entnahmegemeinde existiert nicht');
+  try {
+    await env.DB.prepare(
+      `INSERT INTO users (role, email, password_hash, first_name, last_name, phone, birth_date, community_id, status)
+       VALUES ('specialist', ?, ?, ?, ?, ?, ?, ?, 'pending')`
+    ).bind(data.email, await hashPassword(data.password), data.first_name, data.last_name,
+      data.phone, data.birth_date, data.community_id).run();
+  } catch (e) {
+    if (isConstraint(e, 'UNIQUE')) fail(409, 'Mit dieser E-Mail ist bereits jemand registriert');
+    throw e;
+  }
+  return json({ ok: true }, 201);
+});
+
+/* ---------- Struktur: Gebiete / Entnahmekreise / Entnahmegemeinden ---------- */
+
+route('GET', '/api/structure', { roles: ALL }, async ({ env, user }) => {
+  let areaIds = null;
+  if (user.role === 'ranger') areaIds = await rangerAreaIds(env, user.id);
+  if (user.role === 'specialist') {
+    const r = await env.DB.prepare(
+      'SELECT ci.area_id FROM communities cm JOIN circles ci ON ci.id = cm.circle_id WHERE cm.id = ?'
+    ).bind(user.community_id).first();
+    areaIds = r ? [r.area_id] : [];
+  }
+  return json({ areas: await loadStructure(env, areaIds) });
+});
+
+const LEVELS = {
+  areas: { table: 'areas', parent: null, label: 'Gebiet', child: 'Entnahmekreise oder Ranger' },
+  circles: { table: 'circles', parent: ['area_id', 'areas', 'Gebiet'], label: 'Entnahmekreis', child: 'Entnahmegemeinden' },
+  communities: { table: 'communities', parent: ['circle_id', 'circles', 'Entnahmekreis'], label: 'Entnahmegemeinde', child: 'Zonen oder Entnahmespezialisten' },
+  zones: { table: 'zones', parent: ['community_id', 'communities', 'Entnahmegemeinde'], label: 'Zone', child: 'Einträge' },
+};
+
+for (const [path, L] of Object.entries(LEVELS)) {
+  route('POST', `/api/${path}`, { roles: ADMIN }, async ({ env, body }) => {
+    const name = text(body.name, 'Name');
+    try {
+      if (L.parent) {
+        const [col, ptable, plabel] = L.parent;
+        const pid = id(body[col], plabel);
+        if (!(await env.DB.prepare(`SELECT 1 FROM ${ptable} WHERE id = ?`).bind(pid).first())) fail(400, `${plabel} existiert nicht`);
+        const r = await env.DB.prepare(`INSERT INTO ${L.table} (${col}, name) VALUES (?, ?)`).bind(pid, name).run();
+        return json({ id: r.meta.last_row_id }, 201);
+      }
+      const r = await env.DB.prepare(`INSERT INTO ${L.table} (name) VALUES (?)`).bind(name).run();
+      return json({ id: r.meta.last_row_id }, 201);
+    } catch (e) {
+      if (isConstraint(e, 'UNIQUE')) fail(409, `${L.label} „${name}“ gibt es hier bereits`);
+      throw e;
+    }
+  });
+
+  route('PUT', `/api/${path}/:id`, { roles: ADMIN }, async ({ env, body, params }) => {
+    const name = text(body.name, 'Name');
+    try {
+      const r = await env.DB.prepare(`UPDATE ${L.table} SET name = ? WHERE id = ?`).bind(name, params.id).run();
+      if (!r.meta.changes) fail(404, `${L.label} nicht gefunden`);
+    } catch (e) {
+      if (isConstraint(e, 'UNIQUE')) fail(409, `${L.label} „${name}“ gibt es hier bereits`);
+      throw e;
+    }
+    return json({ ok: true });
+  });
+
+  route('DELETE', `/api/${path}/:id`, { roles: ADMIN }, async ({ env, params }) => {
+    try {
+      const r = await env.DB.prepare(`DELETE FROM ${L.table} WHERE id = ?`).bind(params.id).run();
+      if (!r.meta.changes) fail(404, `${L.label} nicht gefunden`);
+    } catch (e) {
+      if (isConstraint(e, 'FOREIGN KEY')) fail(409, `${L.label} kann nicht gelöscht werden, solange noch ${L.child} zugeordnet sind`);
+      throw e;
+    }
+    return json({ ok: true });
+  });
+}
+
+/* ---------- Ranger (nur Admin) ---------- */
+
+route('GET', '/api/rangers', { roles: ADMIN }, async ({ env }) => {
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.status, u.must_change_password,
+            (SELECT json_group_array(area_id) FROM ranger_areas WHERE user_id = u.id) AS area_ids
+     FROM users u WHERE u.role = 'ranger' ORDER BY u.last_name, u.first_name`
+  ).all();
+  return json({ rangers: results.map((r) => ({ ...r, area_ids: JSON.parse(r.area_ids), must_change_password: !!r.must_change_password })) });
+});
+
+async function checkAreas(env, areaIds) {
+  if (!areaIds.length) fail(400, 'Bitte mindestens ein Gebiet als Zuständigkeitsbereich wählen');
+  const { results } = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM areas WHERE id IN (${areaIds.map(() => '?').join(',')})`
+  ).bind(...areaIds).all();
+  if (results[0].n !== areaIds.length) fail(400, 'Ein gewähltes Gebiet existiert nicht');
+}
+
+route('POST', '/api/rangers', { roles: ADMIN }, async ({ env, body }) => {
+  const d = {
+    username: username(body.username),
+    first_name: text(body.first_name, 'Vorname'),
+    last_name: text(body.last_name, 'Nachname'),
+    email: email(body.email, { required: false }),
+    phone: phone(body.phone, { required: false }),
+    password: password(body.password, 'Startpasswort'),
+    area_ids: idList(body.area_ids, 'Gebiet'),
+  };
+  await checkAreas(env, d.area_ids);
+  let userId;
+  try {
+    const r = await env.DB.prepare(
+      `INSERT INTO users (role, username, email, phone, password_hash, first_name, last_name, must_change_password)
+       VALUES ('ranger', ?, ?, ?, ?, ?, ?, 1)`
+    ).bind(d.username, d.email, d.phone, await hashPassword(d.password), d.first_name, d.last_name).run();
+    userId = r.meta.last_row_id;
+  } catch (e) {
+    if (isConstraint(e, 'UNIQUE')) fail(409, 'Benutzername oder E-Mail ist bereits vergeben');
+    throw e;
+  }
+  await env.DB.batch(d.area_ids.map((a) =>
+    env.DB.prepare('INSERT INTO ranger_areas (user_id, area_id) VALUES (?, ?)').bind(userId, a)));
+  return json({ id: userId }, 201);
+});
+
+route('PUT', '/api/rangers/:id', { roles: ADMIN }, async ({ env, body, params }) => {
+  const existing = await env.DB.prepare("SELECT id FROM users WHERE id = ? AND role = 'ranger'").bind(params.id).first();
+  if (!existing) fail(404, 'Ranger nicht gefunden');
+  const status = body.status === 'inactive' ? 'inactive' : 'active';
+  const areaIds = idList(body.area_ids, 'Gebiet');
+  await checkAreas(env, areaIds);
+  const stmts = [
+    env.DB.prepare(
+      `UPDATE users SET first_name = ?, last_name = ?, email = ?, phone = ?, status = ?, updated_at = datetime('now') WHERE id = ?`
+    ).bind(text(body.first_name, 'Vorname'), text(body.last_name, 'Nachname'),
+      email(body.email, { required: false }), phone(body.phone, { required: false }), status, params.id),
+    env.DB.prepare('DELETE FROM ranger_areas WHERE user_id = ?').bind(params.id),
+    ...areaIds.map((a) => env.DB.prepare('INSERT INTO ranger_areas (user_id, area_id) VALUES (?, ?)').bind(params.id, a)),
+  ];
+  if (status === 'inactive') stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(params.id));
+  try { await env.DB.batch(stmts); } catch (e) {
+    if (isConstraint(e, 'UNIQUE')) fail(409, 'E-Mail ist bereits vergeben');
+    throw e;
+  }
+  return json({ ok: true });
+});
+
+route('POST', '/api/rangers/:id/reset-password', { roles: ADMIN }, async ({ env, body, params }) => {
+  const pw = password(body.password, 'Neues Startpasswort');
+  const r = await env.DB.prepare(
+    "UPDATE users SET password_hash = ?, must_change_password = 1, updated_at = datetime('now') WHERE id = ? AND role = 'ranger'"
+  ).bind(await hashPassword(pw), params.id).run();
+  if (!r.meta.changes) fail(404, 'Ranger nicht gefunden');
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(params.id).run();
+  return json({ ok: true });
+});
+
+/* ---------- Entnahmespezialisten (Admin: alle, Ranger: eigener Bereich) ---------- */
+
+const SPECIALIST_SELECT = `
+  SELECT u.id, u.first_name, u.last_name, u.email, u.phone, u.birth_date, u.status, u.created_at,
+         cm.id AS community_id, cm.name AS community_name, ci.name AS circle_name, a.id AS area_id, a.name AS area_name
+  FROM users u
+  JOIN communities cm ON cm.id = u.community_id
+  JOIN circles ci ON ci.id = cm.circle_id
+  JOIN areas a ON a.id = ci.area_id
+  WHERE u.role = 'specialist'`;
+
+route('GET', '/api/specialists', { roles: STAFF }, async ({ env, user, url }) => {
+  let sql = SPECIALIST_SELECT;
+  const args = [];
+  if (user.role === 'ranger') {
+    sql += ' AND a.id IN (SELECT area_id FROM ranger_areas WHERE user_id = ?)';
+    args.push(user.id);
+  }
+  const status = url.searchParams.get('status');
+  if (['pending', 'active', 'rejected', 'inactive'].includes(status)) { sql += ' AND u.status = ?'; args.push(status); }
+  sql += " ORDER BY CASE u.status WHEN 'pending' THEN 0 ELSE 1 END, u.last_name, u.first_name";
+  const { results } = await env.DB.prepare(sql).bind(...args).all();
+  return json({ specialists: results });
+});
+
+route('POST', '/api/specialists/:id/status', { roles: STAFF }, async ({ env, user, body, params }) => {
+  const status = body.status;
+  if (!['active', 'rejected', 'inactive'].includes(status)) fail(400, 'Ungültiger Status');
+  const s = await env.DB.prepare(SPECIALIST_SELECT + ' AND u.id = ?').bind(params.id).first();
+  if (!s) fail(404, 'Entnahmespezialist nicht gefunden');
+  if (user.role === 'ranger' && !(await rangerAreaIds(env, user.id)).includes(s.area_id))
+    fail(403, 'Dieser Entnahmespezialist liegt nicht in Ihrem Zuständigkeitsbereich');
+  const stmts = [env.DB.prepare("UPDATE users SET status = ?, updated_at = datetime('now') WHERE id = ?").bind(status, params.id)];
+  if (status !== 'active') stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(params.id));
+  await env.DB.batch(stmts);
+  return json({ ok: true });
+});

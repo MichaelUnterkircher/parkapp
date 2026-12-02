@@ -1,0 +1,15 @@
+{
+  "name": "parkapp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Parkapp – Nationalpark Stilfser Joch: Verwaltung von Entnahmegebieten, Rangern und Entnahmespezialisten",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:migrate:local": "wrangler d1 migrations apply parkapp-db --local",
+    "db:migrate": "wrangler d1 migrations apply parkapp-db --remote",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
