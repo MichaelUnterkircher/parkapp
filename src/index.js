@@ -1033,7 +1033,7 @@ route('DELETE', '/api/settings/biometrics', { roles: ADMIN }, async ({ env }) =>
 async function shootCfg(env) {
   const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('shoot_start_before', 'shoot_end_offset')").all();
   const m = Object.fromEntries(results.map((r) => [r.key, Number(r.value)]));
-  return { startBefore: m.shoot_start_before ?? 60, endOffset: m.shoot_end_offset ?? -60 };
+  return { startBefore: m.shoot_start_before ?? 60, endOffset: m.shoot_end_offset ?? 60 };
 }
 
 // Schusszeit heute für das Gebiet des Entnahmespezialisten

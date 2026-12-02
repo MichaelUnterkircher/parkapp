@@ -29,7 +29,7 @@ Struktur-Beispiel: **Obervinschgau** (Gebiet) → **Stilfs** und **Prad/Glurns/T
 
 - Grundlage: Sonnenauf- und -untergang für **Bozen** aus dem Sonne-Mond-Kalender 2026 der Südtiroler Jägerzeitung (`src/sun-bozen.js`, 01.04.2026–31.01.2027). Für Tage außerhalb wird astronomisch berechnet (Abweichung zum Kalender max. 2 Min.).
 - Je Gebiet eine **Korrektur zu Bozen** in Minuten (Kalender: Reschen +3, Stilfser Joch +4, Schlanders +2, Meran +1 …).
-- Schusszeit = Sonnenaufgang − Beginn-Minuten bis Sonnenuntergang ± Ende-Minuten (Admin → Einstellungen; Vorgabe 60 Min. vor Sonnenaufgang bis 60 Min. **vor** Sonnenuntergang).
+- Schusszeit = Sonnenaufgang − Beginn-Minuten bis Sonnenuntergang ± Ende-Minuten (Admin → Einstellungen; eingestellt: 1 Stunde vor Sonnenaufgang bis 1 Stunde nach Sonnenuntergang).
 - Entnahmespezialisten sehen die Schusszeit des Tages; Ranger sehen sie je Gebiet unter „Entnahmen“.
 - Nicht beendete Entnahmen werden am Ende der Schusszeit **automatisch beendet** (Cron alle 10 Min. + bei jedem Aufruf) und als „automatisch beendet“ markiert. Ein neuer Start ist danach erst ab 0:00 Uhr des nächsten Tages möglich.
 
